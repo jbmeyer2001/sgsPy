@@ -97,12 +97,11 @@ class GDALRasterWrapper {
 	void readRasterBand(int width, int height, int band) {	
 		GDALDataType type = this->getRasterBandType(band);
 		size_t size = this->getRasterBandTypeSize(band);
-		size_t max = std::numeric_limits<size_t>::max();
 		
 		//allocate data
 		void *p_data = VSIMalloc3(height, width, size);
 		if (!p_data) {
-			throw RuntimeError("unable to allocate raster band. This is likely because the band is too large to fit contiguously in virtual memory.")
+			throw std::runtime_error("unable to allocate raster band. This is likely because the band is too large to fit contiguously in virtual memory.");
 		}
 
 		//perform raster read on current band
@@ -337,7 +336,7 @@ class GDALRasterWrapper {
 			helper::RasterBandMetaData band;
 			band.p_buffer = (void *)((size_t)info.ptr + (i * bandSize));
 			band.type = type;
-		       	band.size = size;
+		    	band.size = size;
 			band.nan = nanVals[i];
 			band.name = names[i];
 			helper::addBandToMEMDataset(p_dataset, band);	
@@ -824,8 +823,6 @@ class GDALRasterWrapper {
 	 * @param RasterBandMetaData& band
 	 */
 	void fillRasterBandMetaData(int i, helper::RasterBandMetaData& band) {
-		band.p_raster = this;
-		band.bandIndex = i;
 		band.p_band = getRasterBand(i);
 		band.type = getRasterBandType(i);
 		band.size = getRasterBandTypeSize(i); 
@@ -835,6 +832,7 @@ class GDALRasterWrapper {
 		
 		if (this->rasterBandRead[i]) {
 			band.p_buffer = this->rasterBandPointers[i];
+			band.bufferOwnedByGDALRasterWrapper = true;
 		}
 	}
 };

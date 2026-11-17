@@ -30,8 +30,6 @@
 #include <sys/sysinfo.h>
 #endif
 
-#define MAXINT8		127
-#define MAXINT16	32767
 constexpr size_t SGSPY_GIGABYTE = 1024 * 1024 * 1024;
 
 namespace sgs {
@@ -66,7 +64,10 @@ struct Field {
  * void *p_buffer:
  * 	a pointer to an allocated buffer for storing the entire raster band.
  *
- * GDALDataType:
+ * bool bufferOwnedByGDALRasterWrapper
+ * a flag indicating ownership of the buffer
+ *
+ * GDALDataType type:
  * 	the pixel type of the raster band.
  *
  * size_t size:
@@ -92,10 +93,7 @@ struct Field {
 struct RasterBandMetaData {
 	GDALRasterBand *p_band = nullptr;
 	void *p_buffer = nullptr;
-	int bufferXSize = -1;
-	int bufferYSize = -1;
-	int bufferXOffset = -1;
-	int bufferYOffset = -1;
+	bool bufferOwnedByGDALRasterWrapper = false;
 	GDALDataType type = GDT_Unknown;
 	size_t size = 0;
 	std::string name = "";
@@ -214,11 +212,11 @@ setStratBandTypeAndSize(
 	GDALDataType *p_type,
 	size_t *p_size
 ) {
-	if (maxStrata <= MAXINT8) {
+	if (maxStrata <= std::numeric_limits<int8_t>::max()) {
 		*p_type = GDT_Int8;
 		*p_size = sizeof(int8_t);
 	}
-	else if (maxStrata <= MAXINT16) {
+	else if (maxStrata <= std::numeric_limits<int16_t>::max()) {
 		*p_type = GDT_Int16;
 		*p_size = sizeof(int16_t);
 	}
@@ -457,7 +455,7 @@ addBandToMEMDataset(
 	RasterBandMetaData& band)
 {
 	if (!band.p_buffer) {
-		throw std::runtime_error("A null band buffer was passed to addBandToMEMDataset(). This behavior should not be possible.")
+		throw std::runtime_error("A null band buffer was passed to addBandToMEMDataset(). This behavior should not be possible.");
 	}
 
 	CPLErr err;
@@ -1121,10 +1119,8 @@ inline std::pair<double, double> sample_to_point(double *GT, int xs, int ys) {
  * @returns bool
  */
 bool allocatedWholeBands(int height, int width,
-		     GDALDataType dataPixelType, size_t dataPixelSize,
 		     std::vector<RasterBandMetaData>& dataBands,
-		     std::vector<RasterBandMetaData>& stratBands,
-		     std::vector<void *>& allocated) 
+		     std::vector<RasterBandMetaData>& stratBands) 
 {
 	uint64_t total = 0;
 	uint64_t available = 0;
@@ -1132,9 +1128,9 @@ bool allocatedWholeBands(int height, int width,
 	size_t w = static_cast<size_t>(width);
 
 	for (RasterBandMetaData& band : dataBands) {
-		//only count unallocated dataBands
-		if (std::is_null_pointer(band.p_buffer)) {
-			total += w * h * dataPixelSize;
+		//only count dataBands which must be allocated
+		if (!band.p_buffer) {
+			total += w * h * band.size;
 		}
 	}
 
@@ -1157,70 +1153,73 @@ bool allocatedWholeBands(int height, int width,
 #endif
 #endif //SGSPY_DEBUG
 
-	//check if physical ram is large enough to handle full raster bands
-	if (available >= total) {
-		bool error = false;
-
-		//allocate any dataBands which aren't allocated
-		for (RasterBandMetaData& band : dataBands) {
-			//reallocating an existing band.p_buffer will not cause
-			//issues, because that buffer is controlled by the
-			//GDALRasterWrapper of that band
-			if (!band.p_buffer || band.type != dataPixelType) {
-				band.p_buffer = VSIMalloc3(h, w, dataPixelSize);
-				if (!band.p_buffer) {
-					error = true;
-					break;
-				}
-				else {
-					allocated.push_back(band.p_buffer);
-
-					CPLErr err = band.p_band->RasterIO(
-						GF_Read, 
-						0, 
-						0, 
-						w, 
-						h, 
-						band.p_buffer, 
-						w, 
-						h, 
-						dataPixelType
-					);
-					if (err) {
-						throw std::runtime_error("error reading from raster band.");
-					}
-				}
-			}
-		}
-		
-		//allocate all strat bands
-		if (!error) {
-			for (RasterBandMetaData& band : stratBands) {
-				band.p_buffer = VSIMalloc3(h, w, band.size);
-			       	if (!band.p_buffer) {
-					error = True;
-					break;
-			       	}	      
-				else {
-					allocated.push_back(band.p_buffer);
-				}	
-			}
-		}
-		
-		//free all allocated bands if there was an error allocating any band
-		if (error) {
-			for(void * ptr : allocations) {
-				VSIFree(ptr);
-			}
-			return false;
-		}
-
-		//all allocations succeeded
-		return true;
+	if (available < total) {
+		return false;
 	}
 
-	//not enough free ram	
-	return false;
+	bool error = false;
+	std::vector<void *> allocated;
+
+	//allocate and read in any dataBands which aren't allocated
+	for (RasterBandMetaData& band : dataBands) {
+		//reallocating an existing band.p_buffer will not cause
+		//issues, because the original buffer is controlled by the
+		//GDALRasterWrapper of that band.
+		if (!band.p_buffer) {
+			band.p_buffer = VSIMalloc3(h, w, band.type);
+			if (!band.p_buffer) {
+				error = true;
+				break;
+			}
+			else {
+				allocated.push_back(band.p_buffer);
+
+				CPLErr err = band.p_band->RasterIO(
+					GF_Read, 
+					0, 
+					0, 
+					w, 
+					h, 
+					band.p_buffer, 
+					w, 
+					h, 
+					band.type,
+					0,
+					0
+				);
+				if (err) {
+					throw std::runtime_error("error reading from raster band.");
+				}
+
+				band.bufferOwnedByGDALRasterWrapper = false;
+			}
+		}
+	}
+		
+	//allocate all strat bands
+	if (!error) {
+		for (RasterBandMetaData& band : stratBands) {
+			band.p_buffer = VSIMalloc3(h, w, band.size);
+		    if (!band.p_buffer) {
+				error = true;
+				break;
+		    }	      
+			else {
+				allocated.push_back(band.p_buffer);
+			}	
+		}
+	}
+		
+	//free all allocated bands if there was an error allocating any band
+	if (error) {
+		for (size_t i = 0; i < allocated.size(); i++) {
+			VSIFree(allocated[i]);
+		}
+		return false;
+	}
+
+	//all allocations succeeded
+	return true;
 }
 
 } //namespace helper

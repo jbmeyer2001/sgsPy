@@ -56,16 +56,16 @@
 
 #include "utils/raster.h"
 #include "utils/vector.h"
-#include "utils/dist.h"
-#include "calculate/pca/pca.h"
-#include "sample/clhs/clhs.h"
-#include "sample/srs/srs.h"
-#include "sample/strat/strat.h"
-#include "sample/systematic/systematic.h"
+//#include "utils/dist.h"
+//#include "calculate/pca/pca.h"
+//#include "sample/clhs/clhs.h"
+//#include "sample/srs/srs.h"
+//#include "sample/strat/strat.h"
+//#include "sample/systematic/systematic.h"
 #include "stratify/breaks/breaks.h"
-#include "stratify/map/map.h"
-#include "stratify/poly/poly.h"
-#include "stratify/quantiles/quantiles.h"
+//#include "stratify/map/map.h"
+//#include "stratify/poly/poly.h"
+//#include "stratify/quantiles/quantiles.h"
 
 namespace py = pybind11;
 using namespace pybind11::literals;
@@ -109,6 +109,7 @@ PYBIND11_MODULE(_sgs, m) {
 		.def("write", &sgs::vector::GDALVectorWrapper::write)
 		.def("get_projection", &sgs::vector::GDALVectorWrapper::getFullProjectionInfo);
 
+	/*
 	// source code in sgspy/utils/dist.h
 	m.def("dist_cpp", &sgs::dist::dist,
 		pybind11::arg("p_raster"),
@@ -190,15 +191,18 @@ PYBIND11_MODULE(_sgs, m) {
 		pybind11::arg("random_state"),
 		pybind11::arg("filename"));
 
+	*/
 	// source code in sgspy/stratify/breaks/breaks.h
 	m.def("breaks_cpp", &sgs::breaks::breaks);
 
+	/*
 	// source code in sgspy/stratify/map/map_stratifications.h
-	//m.def("map_cpp", &sgs::map::map);
+	m.def("map_cpp", &sgs::map::map);
 
 	// source code in sgspy/stratify/poly/poly.h
-	//m.def("poly_cpp", &sgs::poly::poly);
+	m.def("poly_cpp", &sgs::poly::poly);
 
 	// source code in sgspy/stratify/quantiles/quantiles.h
-	//m.def("quantiles_cpp", &sgs::quantiles::quantiles);
+	m.def("quantiles_cpp", &sgs::quantiles::quantiles);
+	*/
 }
