@@ -482,7 +482,8 @@ stratify(std::vector<helper::RasterBandMetaData>& dBands,
 							  static_cast<size_t>(yBlockSize) *
 							  static_cast<size_t>(width);
 
-				size_t blockSize = static_cast<size_t>(xBlockSize * yBlockSize);
+				size_t blockSize = static_cast<size_t>(xBlockSize) * 
+								   static_cast<size_t>(yBlockSize);
 
 				for (size_t i = starti; i < endi; i += blockSize) {
 					int yValid = 1;
@@ -504,7 +505,7 @@ stratify(std::vector<helper::RasterBandMetaData>& dBands,
 
 						MapArgs args(dBands[b], sBands[b], mBand,
 									 dBufferStart, sBufferStart,
-									 mBufferStart, width, breaks[b], 
+									 mBufferStart, blockSize, breaks[b], 
 									 multipliers[b], yValid, xValid);
 
 						process(args);
@@ -529,7 +530,7 @@ stratify(std::vector<helper::RasterBandMetaData>& dBands,
 						//get xValid and yValid
 						dBands[0].p_mutex->lock();
 						dBands[0].p_band->GetActualBlockSize(xBlock, yBlock, &xValid, &yValid);
-						dBands[0].p_mutex->lock();
+						dBands[0].p_mutex->unlock();
 					
 						//set p_map to all zeros	
 						std::memset(p_map, 0, xBlockSize * yBlockSize * mBand.size);
