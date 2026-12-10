@@ -653,55 +653,75 @@ pca(
 {
 	GDALAllRegister();
 
-	int bandCount = p_raster->getBandCount();
-	int height = p_raster->getHeight();
-	int width = p_raster->getWidth();
-	double *geotransform = p_raster->getGeotransform();
-	std::string projection = std::string(p_raster->getDataset()->GetProjectionRef());
+	bool onDisk = filename != "";
 	
-	std::vector<helper::RasterBandMetaData> bands(bandCount);
-	std::vector<helper::RasterBandMetaData> pcaBands(nComp);
+	int dBandCount = p_raster->getBandCount();
+	int cBandCount = nComp;
+	std::vector<helper::RasterBandMetaData> dBands(dBandCount);
+	std::vector<helper::RasterBandMetaData> cBands(cBandCount);
 	std::vector<helper::VRTBandDatasetInfo> VRTBandInfo;
 
-	int xBlockSize, yBlockSize;
-	p_raster->getRasterBand(0)->GetBlockSize(&xBlockSize, &yBlockSize);
+	GDALDataType dtype = GDT_Float32;
+	size_t dsize = sizeof(float);
+	for (int i = 0; i < dBandCount; i++) {
+		p_raster->fillRasterBandMetaData(i, dBands[i]);
 
-	GDALDataType type = GDT_Float32;
-	size_t size = sizeof(float);
-	for (int i = 0; i < bandCount; i++) {
-		p_raster->fillRasterBandMetaData(i, bands[i]);
-
-		if (bands[i].type == GDT_Float64) {
-			type = GDT_Float64;
-			size = sizeof(double);
+		if (dBands[i].type == GDT_Float64) {
+			dtype = GDT_Float64;
+			dsize = sizeof(double);
 		}
 	}
 
-	bool largeRaster = helper::isLargeRaster(width, height, pcaBands); 
-	bool isMEMDataset = filename == "" && !largeRaster;
-	bool isVRTDataset = filename == "" && largeRaster;
+	int xBlockSize = dBands[0].xBlockSize;
+	int yBlockSize = dBands[0].yBlockSize;
+
+	for (helper::RasterBandMetaData& band : dBands) {
+		band.xBlockSize = xBlockSize;
+		band.yBlockSize = yBlockSize;
+		if (band.type != dtype) {
+			band.type = dtype;
+			band.size = dsize;
+
+			//won't cause memory leak because the pointer is owned
+			//and managed by a different object.
+			band.p_buffer = nullptr;
+		}
+	}
+
+	for (size_t i = 0; i < cBands.size(); i++) {
+		cBands[i].type = dtype;
+		cBands[i].size = dsize;
+		cBands[i].xBlockSize = xBlockSize;
+		cBands[i].yBlockSize = yBlockSize;
+		cBands[i].name = "comp_" + std::to_string(i + 1);
+		cBands[i].nan = std::nan("");
+	}
+
+	int height = p_raster->getHeight();
+	int width = p_raster->getWidth();
+	bool fullyAllocated = onDisk ? false : 
+		helper::allocatedWholeBands(height, width, dBands, cBands);
+
+	bool isMEMDataset = fullyAllocated && !onDisk;
+	bool isVRTDataset = !fullyAllocated && !onDisk;
 
 	GDALDataset *p_dataset = nullptr;
+	double *geotransform = p_raster->getGeotransform();
+	std::string projection = std::string(p_raster->getDataset()->GetProjectionRef());
 	if (isMEMDataset) {
-		p_dataset = helper::createVirtualDataset("MEM", width, height, geotransform, projection);
+		p_dataset = helper::createVirtualDataset(
+			"MEM", width, height, geotransform, projection);
 	
 		for (int i = 0; i < nComp; i++) {
-			pcaBands[i].type = type == GDT_Float64 ? GDT_Float64 : GDT_Float32;
-			pcaBands[i].size = type == GDT_Float64 ? sizeof(double) : sizeof(float);
-			pcaBands[i].name = "comp_" + std::to_string(i + 1);
-			pcaBands[i].nan = std::nan("");
-			helper::addBandToMEMDataset(p_dataset, pcaBands[i]);
+			helper::addBandToMEMDataset(p_dataset, cBands[i]);
 		}
 	}
 	else if (isVRTDataset){
-		p_dataset = helper::createVirtualDataset("VRT", width, height, geotransform, projection);
+		p_dataset = helper::createVirtualDataset(
+			"VRT", width, height, geotransform, projection);
 	
 		for (int i = 0; i < nComp; i++) {
-			pcaBands[i].type = type == GDT_Float64 ? GDT_Float64 : GDT_Float32;
-			pcaBands[i].size = type == GDT_Float64 ? sizeof(double) : sizeof(float);
-			pcaBands[i].name = "comp_" + std::to_string(i + 1);
-			pcaBands[i].nan = std::nan("");
-			helper::createVRTBandDataset(p_dataset, pcaBands[i], VRTBandInfo, driverOptions);
+			helper::createVRTBandDataset(p_dataset, cBands[i], VRTBandInfo, driverOptions);
 		}
 	}
 	else {
@@ -719,18 +739,6 @@ pca(
 		bool useTiles = xBlockSize != width &&
 				yBlockSize != height;
 
-		for (int i = 0; i < nComp; i++) {
-			pcaBands[i].type = type == GDT_Float64 ? GDT_Float64 : GDT_Float32;
-			pcaBands[i].size = type == GDT_Float64 ? sizeof(double) : sizeof(float);
-			pcaBands[i].name = "comp_" + std::to_string(i + 1);
-			pcaBands[i].nan = std::nan("");
-		
-			if (useTiles) {
-				pcaBands[i].xBlockSize = xBlockSize;
-				pcaBands[i].yBlockSize = yBlockSize;
-			}
-		}
-
 		p_dataset = helper::createDataset(
 			filename,
 			driver,
@@ -738,13 +746,13 @@ pca(
 			height, 
 			geotransform,
 			projection,
-			pcaBands,
+			cBands,
 			useTiles,
 			driverOptions
 		);
 	}
 
-	//get block size
+	//get blocks count
 	int xBlocks = (width + xBlockSize - 1) / xBlockSize;
 	int yBlocks = (height + yBlockSize - 1) / yBlockSize;
 
@@ -755,16 +763,18 @@ pca(
 	std::vector<double> stdevs;
 
 	//calculate PCA eigenvectors (and eigenvalues), and write values to PCA bands
-	switch(type) {
+	switch(dtype) {
 		case GDT_Float32: {
 			PCAResult<float> result;
-			if (largeRaster) {
-				result = calculatePCA<float>(bands, type, size, xBlockSize, yBlockSize, xBlocks, yBlocks, nComp);
-				writePCA<float>(bands, pcaBands, result, type, size, xBlockSize, yBlockSize, xBlocks, yBlocks);
+			if (fullyAllocated) {
+				result = calculatePCA<float>(dBands, dtype, dsize, xBlockSize, yBlockSize, 
+											 xBlocks, yBlocks, nComp);
+				writePCA<float>(dBands, cBands, result, dtype, dsize, xBlockSize, 
+								yBlockSize, xBlocks, yBlocks);
 			}
 			else {
-				result = calculatePCA<float>(bands, type, size, width, height, nComp);
-				writePCA<float>(bands, pcaBands, result, type, size, height, width);
+				result = calculatePCA<float>(dBands, dtype, dsize, width, height, nComp);
+				writePCA<float>(dBands, cBands, result, dtype, dsize, height, width);
 			}
 
 			eigenvectors.resize(result.eigenvectors.size());
@@ -787,13 +797,15 @@ pca(
 		}
 		case GDT_Float64: {
 			PCAResult<double> result;
-			if (largeRaster) {
-				result = calculatePCA<double>(bands, type, size, xBlockSize, yBlockSize, xBlocks, yBlocks, nComp);
-				writePCA<double>(bands, pcaBands, result, type, size, xBlockSize, yBlockSize, xBlocks, yBlocks);
+			if (fullyAllocated) {
+				result = calculatePCA<double>(dBands, dtype, dsize, xBlockSize, yBlockSize, 
+											  xBlocks, yBlocks, nComp);
+				writePCA<double>(dBands, cBands, result, dtype, dsize, xBlockSize, 
+								 yBlockSize, xBlocks, yBlocks);
 			}
 			else {
-				result = calculatePCA<double>(bands, type, size, width, height, nComp);
-				writePCA<double>(bands, pcaBands, result, type, size, height, width);
+				result = calculatePCA<double>(dBands, dtype, dsize, width, height, nComp);
+				writePCA<double>(dBands, cBands, result, dtype, dsize, height, width);
 			}
 
 			eigenvectors = result.eigenvectors;
@@ -804,20 +816,20 @@ pca(
 			break;
 		}
 		default:
-			throw std::runtime_error("should not be here! GDALDataType should be one of Float32/Float64!");
+			throw std::runtime_error("GDALDataType must be of float or double type. This is a bug and should be reported.");
 	}
 
 	if (isVRTDataset) {
 		for (int c = 0; c < nComp; c++) {
 			GDALClose(VRTBandInfo[c].p_dataset);
-			helper::addBandToVRTDataset(p_dataset, pcaBands[c], VRTBandInfo[c]);
+			helper::addBandToVRTDataset(p_dataset, cBands[c], VRTBandInfo[c]);
 		}
 	}
 
 	std::vector<void *> buffers(nComp);
 	if (isMEMDataset) {
 		for (int c = 0; c < nComp; c++) {
-			buffers[c] = pcaBands[c].p_buffer;
+			buffers[c] = cBands[c].p_buffer;
 		}
 	}
 

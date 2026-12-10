@@ -28,42 +28,42 @@ namespace sgs {
 namespace srs {
 
 /**
- * @ingroup srs
- *
- * This function generates random index values to sample. This method is fast
- * in many circumstances, because it does not require the entire raster to be read.
- * 
- * However, in cases where there are a very large number of samples, or a low percentage
- * of the raster is sampleable, it may be slower than reading through the entire raster.
- * This is because calling the RasterIO function incurs significant overhead, especially
- * in random access patterns.
- *
- * @param helper::RasterBandMetaData& band
- * @param int width
- * @param int height
- * @param int numSamples
- * @param access::Access& access
- * @param existing::Existing& existing
- * @param std::vector<helper::Index>& index
- * @param xso::xoshiro_4x64_plus rng
- * @returns bool
+ * TODO: document
+ */
+struct RandomAccessArgs {
+	helper::RasterBandMetaData& band;
+	int width;
+	int height;
+	int numSamples;
+	access::Access& access;
+	existing::Existing& existing;
+	std::vector<helper::Index>& indices;
+	xso::xoshiro_4x64_plus& rng;
+	boost::unordered::unordered_flat_set<uint64_t>& indexSet;
+
+	RandomAccessArgs(helper::RasterBandMetaData& band,
+					 int width, int height, int numSamples,
+					 access::Access& access,
+					 existing::Existing& existing,
+					 std::vector<helper::Index>& indices,
+					 xso::xoshiro_4x64_plus& rng,
+					 boost::unordered::unordered_flat_set<uint64_t>& indexSet) :
+		band(band), width(width), height(height),
+		numSamples(numSamples), access(access), existing(existing), 
+		indices(indices), rng(rng), indexSet(indexSet) {}
+};
+
+/**
+ * TODO document
  */
 template <typename T>
 inline bool
-getRandomIndices(
-	helper::RasterBandMetaData& band,
-	int width,
-	int height,
-	int numSamples,
-	access::Access& access,
-	existing::Existing& existing,
-	std::vector<helper::Index>& indices,
-	xso::xoshiro_4x64_plus rng)
+getRandomIndices(RandomAccessArgs& args)
 {
-	T nan = static_cast<T>(band.nan);
+	T nan = static_cast<T>(args.band.nan);
 
-	uint64_t width64 = static_cast<int64_t>(width);
-	uint64_t height64 = static_cast<int64_t>(height);
+	uint64_t width64 = static_cast<int64_t>(args.width);
+	uint64_t height64 = static_cast<int64_t>(args.height);
 
 	//get mask for rng output using bit twiddling
 	uint64_t maxIndex = width64 * height64 - 1;
@@ -76,22 +76,22 @@ getRandomIndices(
 	mask |= mask >> 32;
 
 	int iterations = 0;
-	int maxIterations = numSamples * 11;
-	boost::unordered::unordered_flat_set<uint64_t> indexSet;
-	while (iterations < maxIterations && indices.size() < static_cast<size_t>(numSamples)) {
+	int maxIterations = args.numSamples * 11;
+	while (iterations < maxIterations && 
+		   args.indices.size() < static_cast<size_t>(args.numSamples)) {
 		//generate a random valid index
 		//
 		//bit shift by 11 because lower 11 bits are not random enough in this (fast) xoshiro configuration
-		uint64_t index = (rng() >> 11) & mask; 
+		uint64_t index = (args.rng() >> 11) & mask; 
 		while (index > maxIndex) {
-			index = (rng() >> 11) & mask;
+			index = (args.rng() >> 11) & mask;
 		}
 		int x = static_cast<int>(index % width64);
 		int y = static_cast<int>(index / width64);
 		
 		//read the value from that index
 		T val;
-		CPLErr err = band.p_band->RasterIO(GF_Read, x, y, 1, 1, &val, 1, 1, band.type, 0, 0);
+		CPLErr err = args.band.p_band->RasterIO(GF_Read, x, y, 1, 1, &val, 1, 1, args.band.type, 0, 0);
 		if (err) {
 			throw std::runtime_error("error reading pixel from raster band using GDALRasterBand::RasterIO().");
 		}
@@ -104,10 +104,10 @@ getRandomIndices(
 		}
 
 		//check if pixel is accessible
-		bool accessible = !access.used;
-		if (access.used) {
+		bool accessible = !args.access.used;
+		if (args.access.used) {
 			int8_t accessVal;
-			CPLErr err = access.band.p_band->RasterIO(GF_Read, x, y, 1, 1, &accessVal, 1, 1, access.band.type, 0, 0);
+			CPLErr err = args.access.band.p_band->RasterIO(GF_Read, x, y, 1, 1, &accessVal, 1, 1, args.access.band.type, 0, 0);
 			if (err) {
 				throw std::runtime_error("error reading pixel from access raster band using GDALRasterBand::RasterIO().");
 			}
@@ -119,97 +119,136 @@ getRandomIndices(
 		}
 
 		//check if pixel is already sampled
-		bool alreadySampled = existing.used && existing.containsIndex(x, y);
-		alreadySampled |= indexSet.find(index) != indexSet.end();
+		bool alreadySampled = args.existing.used && args.existing.containsIndex(x, y);
+		alreadySampled |= args.indexSet.find(index) != args.indexSet.end();
 		if (alreadySampled) {
 			iterations++;
 			continue;
 		}
 
 		//add index to indices map if the pixel is not nan, accessible, and not already sampled
-		indexSet.insert(index);
-		indices.push_back(helper::Index(x, y));
+		args.indexSet.insert(index);
+		args.indices.push_back(helper::Index(x, y));
 		iterations++;	
 	}
 
-	return indices.size() == static_cast<size_t>(numSamples);
+	return args.indices.size() == static_cast<size_t>(args.numSamples);
 }
 
 /**
- * @ingroup srs
- * This is a helper function for processing a block of the raster. For each
- * pixel in the block: 
- * The value is checked, and not added if it is a nanvalue. 
- * The pixel is checked to ensure it is within an accessible area.
- * The pixel is checked to ensure it hasn't already been added as a pre-existing sample point.
- * The next rng value is checked to see whether it is one of the chosen pixels to be added.
- *
- * @param RasterBandMetaData& band
- * @param Access& access
- * @param Existing& existing
- * @param std::vector<Index>& indices
- * @param helper::RandValController& rand
- * @param int xBlock
- * @param int yBlock
- * @param int xValid
- * @param int yValid 
+ * TODO document
+ */
+struct Args {
+	helper::RasterBandMetaData& band;
+	access::Access& access;
+	existing::Existing& existing;
+	std::vector<helper::Index>& indices;
+	helper::RandValController& rand;
+	int yBlocks;
+	int xBlocks;
+	boost::unordered::unordered_flat_set<uint64_t>& indexSet;
+	bool needToCheckIndexSet;
+
+	Args(helper::RasterBandMetaData& band,
+		 access::Access& access,
+		 existing::Existing& existing,
+		 std::vector<helper::Index>& indices,
+		 helper::RandValController& rand,
+		 int yBlocks, int xBlocks,
+		 boost::unordered::unordered_flat_set<uint64_t>& indexSet,
+		 bool needToCheckIndexSet) :
+		 band(band), access(access), existing(existing),
+		 indices(indices), rand(rand), yBlocks(yBlocks),
+		 xBlocks(xBlocks), indexSet(indexSet),
+		 needToCheckIndexSet(needToCheckIndexSet) {}
+};
+
+/**
+ * TODO document
  */
 template <typename T>
-inline void
-processBlock(
-	helper::RasterBandMetaData& band,
-	access::Access& access,
-	existing::Existing& existing,
-	std::vector<helper::Index>& indices,
-	helper::RandValController& rand,
-	int xBlock,
-	int yBlock,
-	int xValid,
-	int yValid)
-{
-	T nan = static_cast<T>(band.nan);
-	int8_t *p_access = reinterpret_cast<int8_t *>(access.band.p_buffer);
+void
+process(Args& args) {
+	T nan = static_cast<T>(args.band.nan);
+	int8_t *p_access = reinterpret_cast<int8_t *>(args.access.band.p_buffer);
+	T *p_data = reinterpret_cast<T *>(args.band.p_buffer);
 
-	for (int y = 0; y < yValid; y++) {
-		size_t blockIndex = static_cast<size_t>(y * band.xBlockSize);
-		for (int x = 0; x < xValid; x++) {
-			//get val
-			T val = helper::getPixelValueDependingOnType<T>(band.type, band.p_buffer, blockIndex);
-
-			//check nan
-			bool isNan = val == nan || std::isnan(val);
-			if (isNan) {
-				blockIndex++;
-				continue;
-			}
-
-			//check access
-			if (access.used && p_access[blockIndex] == 1) {
-				blockIndex++;
-				continue;
-			}
-
-			helper::Index index = {x + xBlock * band.xBlockSize, y + yBlock * band.yBlockSize};
+	for (int yBlock = 0; yBlock < args.yBlocks; yBlock++) {
+		for (int xBlock = 0; xBlock < args.xBlocks; xBlock++) {
+			int xValid, yValid;
+	
+			//read block
+			args.band.p_band->GetActualBlockSize(xBlock, yBlock, &xValid, &yValid);
+			helper::rasterBandIO(args.band, args.band.p_buffer, 
+								 args.band.xBlockSize, args.band.yBlockSize, 
+								 xBlock, yBlock, xValid, yValid, true, false);
 			
-			//check existing
-			if (existing.used && existing.containsIndex(index.x, index.y)) {
-				blockIndex++;
-				continue;
+			//read access block if necessary
+			if (args.access.used) {
+				helper::rasterBandIO(args.access.band, args.access.band.p_buffer, 
+									 args.band.xBlockSize, args.band.yBlockSize, 
+									 xBlock, yBlock, xValid, yValid, true, false); 
 			}
+	
+			//calculate random values
+			args.rand.calculateRandValues();
+	
+			//process block
+			for (int y = 0; y < yValid; y++) {
+				size_t i = static_cast<size_t>(y * args.band.xBlockSize);
+				for (int x = 0; x < xValid; x++) {
+					//get val
+					T val = p_data[i];
 
-			//check rand val
-			if (!rand.next()) {
-				blockIndex++;
-				continue;
+					//check nan
+					bool isNan = val == nan || std::isnan(val);
+					if (isNan) {
+						i++;
+						continue;
+					}
+
+					//check access
+					if (args.access.used && p_access[i] == 1) {
+						i++;
+						continue;
+					}
+
+					helper::Index index = {x + xBlock * args.band.xBlockSize, 
+										   y + yBlock * args.band.yBlockSize};
+			
+					//check existing
+					bool alreadySampled = args.existing.used && 
+										  args.existing.containsIndex(index);
+					uint64_t i64;
+					if (args.needToCheckIndexSet) {
+						i64 = static_cast<uint64_t>(index.y) *
+							  static_cast<uint64_t>(args.band.p_band->GetXSize()) +
+						  	  static_cast<uint64_t>(index.x);	  
+						alreadySampled |= args.indexSet.find(i64) != args.indexSet.end();
+					}
+					if (alreadySampled) {
+						i++;
+						continue;
+					}
+
+					//check rand val
+					if (!args.rand.next()) {
+						i++;
+						continue;
+					}
+
+					//add index to indices
+					args.indices.push_back(index);
+					if (args.needToCheckIndexSet) {
+						args.indexSet.insert(i64);
+					}
+
+					//increment within-block index
+					i++;
+				}
 			}
-
-			//add index to indices
-			indices.push_back(index);
-
-			//increment within-block index
-			blockIndex++;
 		}
-	}
+	}	
 }
 
 /**
@@ -362,7 +401,9 @@ srs(
 
 	//fast random number generator using xoshiro256++
 	//https://vigna.di.unimi.it/ftp/papers/ScrambledLinear.pdf	
-	xso::xoshiro_4x64_plus rng = random_state ? xso::xoshiro_4x64_plus(*random_state) : xso::xoshiro_4x64_plus();
+	xso::xoshiro_4x64_plus rng = random_state ? 
+		xso::xoshiro_4x64_plus(*random_state) : 
+		xso::xoshiro_4x64_plus();
 
 	// when reading pixels or blocks into memory using GDAL, the whole block is always read into memory.
 	// This reading of blocks is a large portion of the runtime for the processing of raster images.
@@ -401,8 +442,8 @@ srs(
 
 	//total area is width * height * pixelWidth * pixelHeight == allPixels * pixelWidth * pixelHeight
 	double totalArea = static_cast<double>(p_raster->getPixelHeight()) * 
-		           static_cast<double>(p_raster->getPixelWidth()) * 
-			   static_cast<double>(allPixels);
+		       		   static_cast<double>(p_raster->getPixelWidth()) * 
+			   		   static_cast<double>(allPixels);
 
 	//accessible pixels is the proportion of pixels which are within the accessible area times the total pixel count
 	double accessiblePixels = allPixels * (access.used ? (access.area / totalArea) : 1.0);
@@ -412,7 +453,7 @@ srs(
 	
 	size_t randomAccessBlocksRequired = 0;
 
-        while (desiredSamples > 0 && randomAccessBlocksRequired < numBlocks) {
+    while (desiredSamples > 0 && randomAccessBlocksRequired < numBlocks) {
 		//the likelihood of guessing a valid pixel is equal to (remainingValidPixles / allPixels)
 		//
 		//therefore it is estimated there will be a total number of 1 / (remainingValidPixels / allPixels)
@@ -435,33 +476,23 @@ srs(
 	//
 	//Then, only read the entire raster if not enough pixels were read by the random strategy
 	bool haveEnoughSamples = false;
-	if (maxRandomAccessBlocks < numBlocks) {
+	bool useRandomAccess = maxRandomAccessBlocks < numBlocks;
+	boost::unordered::unordered_flat_set<uint64_t> indexSet;
+	if (useRandomAccess) {
 		desiredSamples = static_cast<size_t>(useMindist ? numSamples * 3 : numSamples);
 
+		RandomAccessArgs args(band, width, height, numSamples, access, existing,
+							  indices, rng, indexSet);
+
 		switch (band.type) {
-			case GDT_Int8:
-				haveEnoughSamples = getRandomIndices<int8_t>(band, width, height, desiredSamples, access, existing, indices, rng);
-				break;
-			case GDT_UInt16:
-				haveEnoughSamples = getRandomIndices<uint16_t>(band, width, height, desiredSamples, access, existing, indices, rng);
-				break;
-			case GDT_Int16:
-				haveEnoughSamples = getRandomIndices<int16_t>(band, width, height, desiredSamples, access, existing, indices, rng);
-				break;
-			case GDT_UInt32:
-			 	haveEnoughSamples = getRandomIndices<uint32_t>(band, width, height, desiredSamples, access, existing, indices, rng);
-				break;
-			case GDT_Int32:
-				haveEnoughSamples = getRandomIndices<int32_t>(band, width, height, desiredSamples, access, existing, indices, rng);
-				break;
-			case GDT_Float32:
-				haveEnoughSamples = getRandomIndices<float>(band, width, height, desiredSamples, access, existing, indices, rng);
-				break;
-			case GDT_Float64:
-				haveEnoughSamples = getRandomIndices<double>(band, width, height, desiredSamples, access, existing, indices, rng);
-				break;
-			default:
-				throw std::runtime_error("raster pixel data type not supported.");
+			case GDT_Int8: haveEnoughSamples = getRandomIndices<int8_t>(args); break;
+			case GDT_UInt16: haveEnoughSamples = getRandomIndices<uint16_t>(args); break;
+			case GDT_Int16: haveEnoughSamples = getRandomIndices<int16_t>(args); break;
+			case GDT_UInt32: haveEnoughSamples = getRandomIndices<uint32_t>(args); break;
+			case GDT_Int32: haveEnoughSamples = getRandomIndices<int32_t>(args); break;
+			case GDT_Float32: haveEnoughSamples = getRandomIndices<float>(args); break;
+			case GDT_Float64: haveEnoughSamples = getRandomIndices<double>(args); break;
+			default: throw std::runtime_error("raster pixel data type not supported.");
 		}
 	}
 
@@ -489,50 +520,21 @@ srs(
 	
 		helper::RandValController rand(band.xBlockSize, band.yBlockSize, multiplier, &rng);
 
-		for (int yBlock = 0; yBlock < yBlocks; yBlock++) {
-			for (int xBlock = 0; xBlock < xBlocks; xBlock++) {
-				int xValid, yValid;
-	
-				//read block
-				band.p_band->GetActualBlockSize(xBlock, yBlock, &xValid, &yValid);
-				helper::rasterBandIO(band, band.p_buffer, band.xBlockSize, band.yBlockSize, xBlock, yBlock, xValid, yValid, true, false);
-																//read = true
-				//read access block if necessary
-				if (access.used) {
-					helper::rasterBandIO(access.band, access.band.p_buffer, band.xBlockSize, band.yBlockSize, xBlock, yBlock, xValid, yValid, true, false); 
-				}
-	
-				//calculate random values
-				rand.calculateRandValues();
-	
-				//process block
-				switch (band.type) {
-					case GDT_Int8:
-						processBlock<int8_t>(band, access, existing, indices, rand, xBlock, yBlock, xValid, yValid);
-						break;
-					case GDT_UInt16:
-						processBlock<uint16_t>(band, access, existing, indices, rand, xBlock, yBlock, xValid, yValid);
-						break;
-					case GDT_Int16:
-						processBlock<int16_t>(band, access, existing, indices, rand, xBlock, yBlock, xValid, yValid);
-						break;
-					case GDT_UInt32:
-						processBlock<uint32_t>(band, access, existing, indices, rand, xBlock, yBlock, xValid, yValid);
-						break;
-					case GDT_Int32:
-						processBlock<int32_t>(band, access, existing, indices, rand, xBlock, yBlock, xValid, yValid);
-						break;
-					case GDT_Float32:
-						processBlock<float>(band, access, existing, indices, rand, xBlock, yBlock, xValid, yValid);
-						break;
-					case GDT_Float64:
-						processBlock<double>(band, access, existing, indices, rand, xBlock, yBlock, xValid, yValid);
-						break;
-					default:
-						throw std::runtime_error("raster pixel data type is not supported.");
-				}
-			}
+		Args args(band, access, existing, indices, rand, 
+				  yBlocks, xBlocks, indexSet, useRandomAccess);
+
+		switch (band.type) {
+			case GDT_Int8: process<int8_t>(args); break;
+			case GDT_UInt16: process<uint16_t>(args); break;
+			case GDT_Int16: process<int16_t>(args); break;
+			case GDT_UInt32: process<uint32_t>(args); break;
+			case GDT_Int32: process<int32_t>(args); break;
+			case GDT_Float32: process<float>(args); break;
+			case GDT_Float64: process<double>(args); break;
+			default: throw std::runtime_error("raster pixel data type is not supported.");
 		}	
+		
+		
 	}
 
 	std::shuffle(indices.begin(), indices.end(), rng);

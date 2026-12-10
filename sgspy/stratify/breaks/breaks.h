@@ -214,11 +214,14 @@ raster::GDALRasterWrapper *breaks(
 
 	//ensure the map band is counted/allocated. But remove the 
 	//map band from the end of the sBands vector before continuing
-	sBands.push_back(mBand);
+	if (map) {
+		sBands.push_back(mBand);
+	}	
 	bool fullyAllocated = onDisk ? false : 
 		helper::allocatedWholeBands(height, width, dBands, sBands);
-	mBand = sBands.back();
-	sBands.pop_back();
+	if (map) {
+		sBands.pop_back();
+	}
 
 	bool isMEMDataset = fullyAllocated && !onDisk;
 	bool isVRTDataset = !fullyAllocated && !onDisk;

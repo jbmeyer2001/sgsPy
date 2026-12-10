@@ -170,6 +170,25 @@ struct Existing {
 		return this->samples.find(index) != this->samples.end();	
 	}
 
+	 /**
+	 * Checker function which converts index values to a single unique int64 
+	 * value. If this index is contained in the samples unordered_map, 
+	 * True is returned, otherwise the result will be false.
+	 *
+	 * This function will be used when determining sample plot placement,
+	 * when iterating through an input raster. 
+	 *
+	 * @param helper::Index& index
+	 * @returns bool
+	 */
+
+	inline bool
+	containsIndex(helper::Index& index) {
+		int64_t i64_index = static_cast<int64_t>(index.y) * this->width +
+							static_cast<int64_t>(index.x);
+		return this->samples.find(i64_index) != this->samples.end();
+	}
+
 	/**
 	 * if the map has already been checked, gets the OGRPoint which
 	 * is associated with a particular value.

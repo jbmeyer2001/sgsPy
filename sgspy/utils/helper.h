@@ -1222,37 +1222,5 @@ bool allocatedWholeBands(int height, int width,
 	return true;
 }
 
-/*
- * TODO
- *
- * These function should be removed after their caller's are refactored.
- */
-template <typename T>
-inline T
-getPixelValueDependingOnType(
-	GDALDataType type,
-	void *p_data,
-	size_t index
-) {
-	switch (type) {
-		case GDT_Int8:
-			return static_cast<T>(((int8_t *)p_data)[index]);
-		case GDT_UInt16:
-			return static_cast<T>(((uint16_t *)p_data)[index]);
-		case GDT_Int16:
-			return static_cast<T>(((int16_t *)p_data)[index]);
-		case GDT_UInt32:
-			return static_cast<T>(((uint32_t *)p_data)[index]);
-		case GDT_Int32:
-			return static_cast<T>(((int32_t *)p_data)[index]);
-		case GDT_Float32:
-			return static_cast<T>(((float *)p_data)[index]);
-		case GDT_Float64:
-			return static_cast<T>(((double *)p_data)[index]);
-		default:
-			throw std::runtime_error("raster pixel data type not supported.");
-	}
-}
-
 } //namespace helper
 } //namespace sgs
