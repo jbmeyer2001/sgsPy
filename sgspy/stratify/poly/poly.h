@@ -67,6 +67,8 @@ raster::GDALRasterWrapper *poly(
 {
 	GDALAllRegister();
 
+	bool onDisk = filename != ""; 
+
 	//step 1: get required info from vector and raster objects
 	GDALDataset *p_vectorDS = p_vector->getDataset();
 	GDALDataset *p_rasterDS = p_raster->getDataset();
@@ -97,10 +99,13 @@ raster::GDALRasterWrapper *poly(
 	helper::setStratBandTypeAndSize(numStrata - 1, &band.type, &band.size);
 	p_rasterDS->GetRasterBand(1)->GetBlockSize(&band.xBlockSize, &band.yBlockSize);
 	band.name = "strat_" + layerName;
-	
-	bool largeRaster = helper::isLargeRaster(width, height, bands);
-	bool isMEMDataset = filename == "" && !largeRaster;
-	bool isVRTDataset = filename == "" && largeRaster;
+
+	std::vector<helper::RasterBandMetaData> empty(0);
+	bool fullyAllocated = onDisk ? false :
+		helper::allocatedWholeBands(height, width, bands, empty);	
+
+	bool isMEMDataset = fullyAllocated && !onDisk;
+	bool isVRTDataset = !fullyAllocated && !onDisk;
 
 	std::vector<helper::VRTBandDatasetInfo> VRTBandInfo;
 
