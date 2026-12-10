@@ -183,10 +183,12 @@ struct OptimAllocationDataManager {
 	 * @param int index
 	 * @param int strata
 	 */
+	template <typename T>
 	inline void
 	update(int index, int strata) {
-		double val = helper::getPixelValueDependingOnType<double>(this->band.type, this->band.p_buffer, index);
-		variances[strata].update(val);	
+		T *p_data = reinterpret_cast<T *>(this->band.p_buffer);
+		T val = p_data[index];
+		variances[strata].update(static_cast<double>(val));	
 	}
 
 	/**
@@ -395,83 +397,65 @@ public:
 };
 
 /**
- * @ingroup strat
- * This function processes the strat raster in blocks using the 'random' method. In the random
- * method, every pixel in a particular strata has the same priority of being added as any
- * other pixel in that strata.
- *
- * First, memory is allocated and structures are initialized for random value calculation and
- * optim allocation.
- *
- * Next, iterate through the blocks within the raster. For each block:
- *  - read the strat raster (and potentially access & optim rasters) into memory
- *  - calculate rand values for the new block
- *  - iterate through the pixels in the block
- *
- * For each pixel:
- *  - ignore the pixel if it is a nan value
- *  - update the optim variances if optim allocation used
- *  - update total sample counts
- *  - add index to existing vector if the pixel is part of an existing sample network
- *  - If the pixel is both accessible and not already sampled, update the index storage vectors
- *
- * Once all blocks have been processed, free any allocated memory and calculate the sample
- * allocation per strata, and return this allocation.
- *
- * @param int numSamples
- * @param int numStrata
- * @param RasterBandMetaData& band
- * @param Access& access
- * @param Existing& existing
- * @param IndexStorageVectors& indices
- * @param std::vector<std::vector<OGRPoint>>& existingSamples
- * @param uint64_t multiplier
- * @param xoshiro_4x64_plus& rng
- * @param std::string allocation
- * @param OptimAllocationDataManager& optim
- * @param std::vector<double>weights
- * @param int width
- * @param int height
- * 
- * @returns std::vector<int64_t>
+ * TODO: document
+ */
+struct RandomArgs {
+	int numSamples;
+	int numStrata;
+	int width;
+	int height;
+	helper::RasterBandMetaData& band;
+	access::Access& access;
+	existing::Existing& existing;
+	IndexStorageVectors indices;
+	std::vector<std::vector<OGRPoint>>& existingSamples;
+	uint64_t multiplier;
+	xso::xoshiro_4x64_plus& rng;
+	std::string allocation;
+	OptimAllocationDataManager& optim;
+	std::vector<double>& weights;
+
+	RandomArgs(int numSamples, int numStrata, int width, int height,
+			   helper::RasterBandMetaData& band,
+			   access::Access& access, existing::Existing& existing,
+			   IndexStorageVectors& indices,
+			   std::vector<std::vector<OGRPoint>>& existingSamples,
+			   uint64_t multiplier, xso::xoshiro_4x64_plus& rng,
+			   std::string allocation, OptimAllocationDataManager& optim,
+			   std::vector<double>& weights) :
+		numSamples(numSamples), numStrata(numStrata), width(width),
+		height(height), band(band), access(access), existing(existing),
+		indices(indices), existingSamples(existingSamples),
+		multiplier(multiplier), rng(rng), allocation(allocation),
+		optim(optim), weights(weights) {}
+};
+
+/**
+ * TODO: document
  */
 template <typename T>
 std::vector<int64_t>
-processBlocksStratRandom(
-	int numSamples,
-	int numStrata,
-	helper::RasterBandMetaData& band,
-	access::Access& access,
-	existing::Existing& existing,
-	IndexStorageVectors& indices,
-	std::vector<std::vector<OGRPoint>>& existingSamples,
-	uint64_t multiplier,
-	xso::xoshiro_4x64_plus& rng,
-	std::string allocation,
-	OptimAllocationDataManager& optim,
-	std::vector<double> weights,
-	int width,
-	int height) 
+stratRandom(RandomArgs& args) 
 {
-	T nanInt = static_cast<T>(band.nan);
-	int xBlockSize = band.xBlockSize;
-       	int yBlockSize = band.yBlockSize;
+	T nanInt = static_cast<T>(args.band.nan);
+	int xBlockSize = args.band.xBlockSize;
+    int yBlockSize = args.band.yBlockSize;
 
-	int xBlocks = (width + xBlockSize - 1) / xBlockSize;
-	int yBlocks = (height + yBlockSize - 1) / yBlockSize;
+	int xBlocks = (args.width + xBlockSize - 1) / xBlockSize;
+	int yBlocks = (args.height + yBlockSize - 1) / yBlockSize;
 
-	band.p_buffer = VSIMalloc3(xBlockSize, yBlockSize, band.size);
-	T *p_buffer = reinterpret_cast<T *>(band.p_buffer);
+	args.band.p_buffer = VSIMalloc3(xBlockSize, yBlockSize, args.band.size);
+	T *p_buffer = reinterpret_cast<T *>(args.band.p_buffer);
 	int8_t *p_access = nullptr;
-	if (access.used) {
-		access.band.p_buffer = VSIMalloc3(xBlockSize, yBlockSize, access.band.size);
-		p_access = reinterpret_cast<int8_t *>(access.band.p_buffer);
+	if (args.access.used) {
+		args.access.band.p_buffer = VSIMalloc3(xBlockSize, yBlockSize, args.access.band.size);
+		p_access = reinterpret_cast<int8_t *>(args.access.band.p_buffer);
 	}
 
-	helper::RandValController rand(band.xBlockSize, band.yBlockSize, multiplier, &rng);
+	helper::RandValController rand(xBlockSize, yBlockSize, args.multiplier, &args.rng);
 
-	if (optim.used) {
-		optim.init(numStrata, xBlockSize, yBlockSize);
+	if (args.optim.used) {
+		args.optim.init(args.numStrata, xBlockSize, yBlockSize);
 	}
 
 	for (int yBlock = 0; yBlock < yBlocks; yBlock++) {
@@ -479,17 +463,21 @@ processBlocksStratRandom(
 			int xValid, yValid;
 	
 			//read block
-			band.p_band->GetActualBlockSize(xBlock, yBlock, &xValid, &yValid);
-			helper::rasterBandIO(band, band.p_buffer, xBlockSize, yBlockSize, xBlock, yBlock, xValid, yValid, true, false);
+			args.band.p_band->GetActualBlockSize(xBlock, yBlock, &xValid, &yValid);
+			helper::rasterBandIO(args.band, args.band.p_buffer, xBlockSize, yBlockSize, 
+								 xBlock, yBlock, xValid, yValid, true, false);
 
 			//read access block
-			if (access.used) {
-				helper::rasterBandIO(access.band, access.band.p_buffer, xBlockSize, yBlockSize, xBlock, yBlock, xValid, yValid, true, false);
+			if (args.access.used) {
+				helper::rasterBandIO(args.access.band, args.access.band.p_buffer, 
+									 xBlockSize, yBlockSize, xBlock, yBlock, 
+									 xValid, yValid, true, false);
 			}
 
 			//read mraster block for optim
-			if (optim.used) {
-				optim.readNewBlock(xBlockSize, yBlockSize, xBlock, yBlock, xValid, yValid);
+			if (args.optim.used) {
+				args.optim.readNewBlock(xBlockSize, yBlockSize, xBlock, yBlock, 
+										xValid, yValid);
 			}
 
 			//calculate rand vals
@@ -503,8 +491,9 @@ processBlocksStratRandom(
 					helper::Index index = {x + xBlock * xBlockSize, y + yBlock * yBlockSize};
 
 					bool isNan = val == nanInt;
-					bool accessible = !access.used || p_access[blockIndex] != 1;
-					bool alreadySampled = existing.used && existing.containsIndex(index.x, index.y);
+					bool accessible = !args.access.used || p_access[blockIndex] != 1;
+					bool alreadySampled = args.existing.used && 
+										  args.existing.containsIndex(index.x, index.y);
 
 					//check nan
 					if (isNan) {
@@ -512,7 +501,7 @@ processBlocksStratRandom(
 						continue;
 					}
 
-					if (val >= numStrata) {
+					if (val >= args.numStrata) {
 						throw std::runtime_error("the num_strata indicated for the strat raster band is less than or equal to one of the value sin that band.");
 					}
 
@@ -522,24 +511,25 @@ processBlocksStratRandom(
 					}
 
 					//update optim allocation variance calculations
-					if (optim.used) {
-						optim.update(blockIndex, val);
+					if (args.optim.used) {
+						args.optim.update<T>(blockIndex, val);
 					}
 
 					//udpate strata counts
-					indices.updateStrataCounts(val);
+					args.indices.updateStrataCounts(val);
 					
 					//update existing sampled strata
 					if (alreadySampled) {
-						existingSamples[val].push_back(existing.getPoint(index.x, index.y));
+						args.existingSamples[val].push_back(
+							args.existing.getPoint(index.x, index.y));
 					}
 
 					//add val to stored indices
 					if (accessible && !alreadySampled) {
-						indices.updateFirstXIndexesVector(val, index);
+						args.indices.updateFirstXIndexesVector(val, index);
 
 						if (rand.next()) {
-							indices.updateIndexesVector(val, index);
+							args.indices.updateIndexesVector(val, index);
 						}					
 					}
 
@@ -550,21 +540,21 @@ processBlocksStratRandom(
 		}
 	}
 
-	VSIFree(band.p_buffer);
-	if (access.used) {
-		VSIFree(access.band.p_buffer);
+	VSIFree(args.band.p_buffer);
+	if (args.access.used) {
+		VSIFree(args.access.band.p_buffer);
 	}	
 
-	if (optim.used) {
-		weights = optim.getAllocationPercentages();
+	if (args.optim.used) {
+		args.weights = args.optim.getAllocationPercentages();
 	}
 
 	std::vector<int64_t> strataSampleCounts = calculateAllocation(
-		numSamples,
-		allocation,
-		indices.getStrataCounts(),
-		weights,
-		indices.getNumDataPixels()
+		args.numSamples,
+		args.allocation,
+		args.indices.getStrataCounts(),
+		args.weights,
+		args.indices.getNumDataPixels()
 	);
 
 	return strataSampleCounts;
@@ -699,164 +689,130 @@ struct FocalWindow {
 };
 
 /**
- * @ingroup strat
- * This function processes the strat raster in blocks using the 'Queinnec' method. In the Queinnec
- * method, pixels which are surrounded by pixels of the same strata are prioritized for sampling 
- * over pixels which aren't.
- *
- * First, the block size is adjusted to be scanlines with a height of either the original y block size,
- * or 128. This is done because the raster needs to be read as scanlines for the FocalWindow struct
- * to work well and not get any more complicated than it already is. However, we want the raster IO
- * to still be as efficient as possible, so chunks of the raster are still read on block boundaries,
- * just containing a lot more than just 1 block.  
- *
- * Next, memory is allocated and structs are created for random value calculation and optim allocation.
- * More memory is allocated than just 1 of the chunks (xBlockSize * yBlockSize), this is because
- * usign the focal window struct method, we may have to read in some of the final few pixels of the
- * previous chunk, to the start of the new chunk.
- *
- * Next, iterate thorugh the blocks within the raster. For each block:
- *  - read block from the strat raster
- *  - calculate rand values (both normal and queinnec) for the new block
- *  - iterate through the pixels in the block
- *
- * The newBlockStart value is used due to the aforementioned padding which may be placed on the top
- * of the new block. This newBlockStart value is the index of the block which is the start of the
- * new block. This value will be 0 in the case of the first block, but different otherwise.
- *
- * Rather than using a typical nested for loop, one for the vertical and one for the horizontal,
- * we use one for the vertical and three for the horizontal. This is because there are areas on the
- * left and right of the raster which will never be eligible as queinnec pixels because their focal window
- * includes pixels which go off the edge of the raster. And, critically, trying to calculate whether they
- * are horizontally eligible as a queinnec pixel would result in checking a pixel which either doesn't exist
- * or is on the opposite side of the raster.
- *
- * For each pixel horizontally not eligible to be a queinnec pixel:
- *  - ignore the pixel if it is a nan value
- *  - update the optim variances if optim allocation is used
- *  - update total sample counts
- *  - add index to existing vector if the pixel is part of an existing sample network
- *  - if the pixel is both accessible and not already sampled, update the index storage vectors.
- *
- * For pixel which is horizontally eligible to be a queinnec pixel:
- *  - do all of the same as those non-eligible pixels in addition to...
- *  - set focal window valid vector for the current pixel
- *  - set focal window matrix vector for the current pixel by checking horizontally adjacent pixels
- *  - check the focal window matrix for the pixel which will have just had all of it's vertical pixels horizontally checked.
- *    Calling this check on a pixel which would have a negative y will always result in a false due to the focal window
- *    matrix being automatically set to false. If this check succeeds -- check vertical pixels to see if they are the same 
- *    and if so update the queinnec index storage vectors.
- *
- * Once all blocks have been processed, free any allocated memory and calculate the sample allocation per strata,
- * and return this allocation.
- *
- * @param int numSamples
- * @param int numStreata
- * @param RasterBandMetaData& band
- * @param Access& access
- * @param Existing& existing
- * @param IndexStorageVectors& indices
- * @param IndexStorageVectors& queinnecIndices
- * @param FocalWindow& fw
- * @param std::vector<std::vector<OGRPoint>>& existingSamples
- * @param uint64_t multiplier
- * @param uint64_t queinnecMultiplier
- * @param xso::xoshiro_4x64_plus& rng
- * @param std::string allocation
- * @param OptimAllocatoinDataManager& optim
- * @param std::vector<double> weights
- * @param int width
- * @param int height
- *
- * @returns std::vector<int64_t>
+ * TODO document
+ */
+struct QueinnecArgs {
+	int numSamples;
+	int numStrata;
+	int width;
+	int height;
+	uint64_t multiplier;
+	uint64_t queinnecMultiplier;
+	helper::RasterBandMetaData& band;
+	access::Access& access;
+	existing::Existing& existing;
+	IndexStorageVectors& indices;
+	IndexStorageVectors& queinnecIndices;
+	FocalWindow& fw;
+	std::vector<std::vector<OGRPoint>>& existingSamples;
+	xso::xoshiro_4x64_plus& rng;
+	std::string allocation;
+	OptimAllocationDataManager& optim;
+	std::vector<double>& weights;
+	
+	QueinnecArgs(int numSamples, int numStrata, int width, int height,
+				 uint64_t multiplier, uint64_t queinnecMultiplier,
+				 helper::RasterBandMetaData& band, access::Access& access,
+				 existing::Existing& existing, IndexStorageVectors& indices,
+				 IndexStorageVectors& queinnecIndices, FocalWindow& fw,
+				 std::vector<std::vector<OGRPoint>>& existingSamples,
+				 xso::xoshiro_4x64_plus& rng, std::string allocation,
+				 OptimAllocationDataManager& optim, std::vector<double>& weights) :
+		numSamples(numSamples), numStrata(numStrata), width(width), height(height),
+		multiplier(multiplier), queinnecMultiplier(queinnecMultiplier),
+		band(band), access(access), existing(existing), indices(indices),
+		queinnecIndices(queinnecIndices), fw(fw), existingSamples(existingSamples),
+		rng(rng), allocation(allocation), optim(optim), weights(weights) {}
+};
+
+/**
+ * TODO document
  */
 template <typename T>
 std::vector<int64_t>
-processBlocksStratQueinnec(
-	int numSamples,
-	int numStrata,
-	helper::RasterBandMetaData& band,
-	access::Access& access,
-	existing::Existing& existing,
-	IndexStorageVectors& indices,
-	IndexStorageVectors& queinnecIndices,
-	FocalWindow& fw,
-	std::vector<std::vector<OGRPoint>>& existingSamples,
-	uint64_t multiplier,
-	uint64_t queinnecMultiplier,
-	xso::xoshiro_4x64_plus& rng,
-	std::string allocation,
-	OptimAllocationDataManager& optim,
-	std::vector<double> weights,
-	int width,
-	int height) 
+stratQueinnec(QueinnecArgs& args) 
 {
-	T nanInt = static_cast<T>(band.nan);
+	T nanInt = static_cast<T>(args.band.nan);
 
 	//adjust blocks to be a large chunk of scanlines
-	int xBlockSize = band.xBlockSize;
-	int yBlockSize = band.yBlockSize;
-	if (xBlockSize != width) {
-		xBlockSize = width;
+	int xBlockSize = args.band.xBlockSize;
+	int yBlockSize = args.band.yBlockSize;
+	if (xBlockSize != args.width) {
+		xBlockSize = args.width;
 	}
 	else {
-		yBlockSize = std::min(128, height);
+		yBlockSize = std::min(128, args.height);
 	}
 
 	//allocate required memory
-	band.p_buffer = VSIMalloc3(xBlockSize, yBlockSize + fw.vpad * 2, band.size);
-	T *p_buffer = reinterpret_cast<T *>(band.p_buffer);
+	args.band.p_buffer = VSIMalloc3(xBlockSize, 
+									yBlockSize + args.fw.vpad * 2, 
+									args.band.size);
+	T *p_buffer = reinterpret_cast<T *>(args.band.p_buffer);
 	int8_t *p_access = nullptr;
-	if (access.used) {
-		access.band.p_buffer = VSIMalloc3(xBlockSize, yBlockSize, access.band.size);
-		p_access = reinterpret_cast<int8_t *>(access.band.p_buffer);
+	if (args.access.used) {
+		args.access.band.p_buffer = VSIMalloc3(xBlockSize, yBlockSize, args.access.band.size);
+		p_access = reinterpret_cast<int8_t *>(args.access.band.p_buffer);
 	}
 
-	helper::RandValController rand(xBlockSize, yBlockSize, multiplier, &rng);
-	helper::RandValController queinnecRand(xBlockSize, yBlockSize, queinnecMultiplier, &rng);
+	helper::RandValController rand(xBlockSize, yBlockSize, 
+								   args.multiplier, &args.rng);
+	helper::RandValController queinnecRand(xBlockSize, yBlockSize, 
+										   args.queinnecMultiplier, &args.rng);
 
-	if (optim.used) {
-		optim.init(numStrata, xBlockSize, yBlockSize);
+	if (args.optim.used) {
+		args.optim.init(args.numStrata, xBlockSize, yBlockSize);
 	}
 
 	//get number of blocks
-	int yBlocks = (height + yBlockSize - 1) / yBlockSize;
+	int yBlocks = (args.height + yBlockSize - 1) / yBlockSize;
 
 	int fwyi = 0;
 	for (int yBlock = 0; yBlock < yBlocks; yBlock++) {
 		//read block
 		int xOff = 0;
 		int yOff = yBlock * yBlockSize;
-		int xValid = width;
-		int yValid = std::min(yBlockSize, height - yBlock * yBlockSize);
+		int xValid = args.width;
+		int yValid = std::min(yBlockSize, args.height - yBlock * yBlockSize);
 
 		//read block
 		if (yBlock == 0) { 
-			CPLErr err = band.p_band->RasterIO(GF_Read, xOff, yOff, xValid, yValid, band.p_buffer, xValid, yValid, band.type, 0, 0);
+			CPLErr err = args.band.p_band->RasterIO(GF_Read, xOff, yOff, xValid, yValid, 
+													args.band.p_buffer, xValid, yValid, 
+													args.band.type, 0, 0);
 			if (err) {
 				throw std::runtime_error("error reading block from raster.");
 			}
 		}
 		else {
-			int stratYOff = yOff - fw.vpad * 2;
-			int stratYValid = yValid + fw.vpad * 2;
-			CPLErr err = band.p_band->RasterIO(GF_Read, xOff, stratYOff, xValid, stratYValid, band.p_buffer, xValid, stratYValid, band.type, 0, 0);
+			int sYOff = yOff - args.fw.vpad * 2;
+			int sYValid = yValid + args.fw.vpad * 2;
+			CPLErr err = args.band.p_band->RasterIO(GF_Read, xOff, sYOff, xValid, sYValid, 
+													args.band.p_buffer, xValid, sYValid, 
+													args.band.type, 0, 0);
 			if (err) {
 				throw std::runtime_error("error reading block from raster.");
 			}
 		}
 
 		//read access block
-		if (access.used) {
-			CPLErr err = access.band.p_band->RasterIO(GF_Read, xOff, yOff, xValid, yValid, access.band.p_buffer, xValid, yValid, GDT_Int8, 0, 0);
+		if (args.access.used) {
+			CPLErr err = args.access.band.p_band->RasterIO(GF_Read, xOff, yOff, 
+														   xValid, yValid, 
+														   args.access.band.p_buffer, 
+														   xValid, yValid, GDT_Int8, 0, 0);
 			if (err) {
 				throw std::runtime_error("error reading block from raster.");
 			}
 		}
 
 		//read mraster block for optim
-		if (optim.used) {
-			CPLErr err = optim.band.p_band->RasterIO(GF_Read, xOff, yOff, xValid, yValid, optim.band.p_buffer, xValid, yValid, optim.band.type, 0, 0);
+		if (args.optim.used) {
+			CPLErr err = args.optim.band.p_band->RasterIO(GF_Read, xOff, yOff, 
+														  xValid, yValid, 
+														  args.optim.band.p_buffer, 
+														  xValid, yValid, 
+														  args.optim.band.type, 0, 0);
 			if (err) {
 				throw std::runtime_error("error reading block from raster.");
 			}
@@ -866,60 +822,72 @@ processBlocksStratQueinnec(
 		rand.calculateRandValues();
 		queinnecRand.calculateRandValues();
 
-		//calculate the within-block index. In the case where there is a padding at the top of the block,
-		//adjust for that.
-		int newBlockStart = (yBlock == 0) ? 0 : width * fw.vpad * 2;
+		//calculate the within-block index. In the case where there 
+		//is a padding at the top of the block, adjust for that.
+		int newBlockStart = (yBlock == 0) ? 0 : args.width * args.fw.vpad * 2;
 
 		//iterate through block and update vectors
 		for (int y = 0; y < yValid; y++) {
 			//reset upcomming row in focal window matrix
-			fw.reset(yBlock * yBlockSize + y);	
+			args.fw.reset(yBlock * yBlockSize + y);	
 			
 			//the indexes from 0 to the horizontal pad cannot be a queinnec index
 			//because they are too close to the edges of the raster	
-			for (int x = 0; x < fw.hpad; x++) {
-				T val = p_buffer[newBlockStart + y * width + x];
+			for (int x = 0; x < args.fw.hpad; x++) {
+				T val = p_buffer[newBlockStart + y * args.width + x];
 				helper::Index index = {x, y + yBlock * yBlockSize};
 
 				bool isNan = val == nanInt;
-				bool accessible = !access.used || p_access[y * width + x] != 1;
-				bool alreadySampled = existing.used && existing.containsIndex(index.x, index.y);
+				bool accessible = !args.access.used || p_access[y * args.width + x] != 1;
+				bool alreadySampled = args.existing.used && 
+									  args.existing.containsIndex(index.x, index.y);
 
 				//check nan
 				if (isNan) {
 					continue;
 				}
 
+				if (val >= args.numStrata) {
+					throw std::runtime_error("the num_strata indicated for the strat raster band is less than or equal to one of the value sin that band.");
+				}
+
+				if (val < 0) {
+					std::string errmsg = "a negative value of " + std::to_string(val) + " was found in the strat raster, and has not been marked as a nodata value.";
+					throw std::runtime_error(errmsg);
+				}
+
 				//update optim allocation variance calculations
-				if (optim.used) {
-					optim.update(y * width + x, val);
+				if (args.optim.used) {
+					args.optim.update<T>(y * args.width + x, val);
 				}
 
 				//update strata counts
-				indices.updateStrataCounts(val);
+				args.indices.updateStrataCounts(val);
 
-				//update existing samled strata
+				//update existing sampled strata
 				if (alreadySampled) {
-					existingSamples[val].push_back(existing.getPoint(index.x, index.y));
+					args.existingSamples[val].push_back(
+						args.existing.getPoint(index.x, index.y));
 				}
 
 				//add val to stored indices
 				if (accessible && !alreadySampled) {
-					indices.updateFirstXIndexesVector(val, index);
+					args.indices.updateFirstXIndexesVector(val, index);
 
 					if (rand.next()) {
-						indices.updateIndexesVector(val, index);
+						args.indices.updateIndexesVector(val, index);
 					}
 				}
 			}
 	
-			for (int x = fw.hpad; x < width - fw.hpad; x++) {
-				T val = p_buffer[newBlockStart + y * width + x];
+			for (int x = args.fw.hpad; x < args.width - args.fw.hpad; x++) {
+				T val = p_buffer[newBlockStart + y * args.width + x];
 				helper::Index index = {x, y + yBlock * yBlockSize};
 
 				bool isNan = val == nanInt;
-				bool accessible = !access.used || p_access[y * width + x] != 1;
-				bool alreadySampled = existing.used && existing.containsIndex(index.x, index.y);
+				bool accessible = !args.access.used || p_access[y * args.width + x] != 1;
+				bool alreadySampled = args.existing.used && 
+									  args.existing.containsIndex(index.x, index.y);
 				
 				//check nan
 				if (isNan) {
@@ -927,38 +895,39 @@ processBlocksStratQueinnec(
 				}
 
 				//update optim allocation variance calculations
-				if (optim.used) {
-					optim.update(y * width + x, val);
+				if (args.optim.used) {
+					args.optim.update(y * args.width + x, val);
 				}
 
 				//update strata counts
-				indices.updateStrataCounts(val);
+				args.indices.updateStrataCounts(val);
 
 				//update exisitng sampled strata
 				if (alreadySampled) {
-					existingSamples[val].push_back(existing.getPoint(index.x, index.y));
+					args.existingSamples[val].push_back(
+						args.existing.getPoint(index.x, index.y));
 				};
 
 				//set focal window matrix value by checking horizontal indices within focal window
-				int start = newBlockStart + y * width + x - fw.hpad;
-				switch (fw.wcol) {
+				int start = newBlockStart + y * args.width + x - args.fw.hpad;
+				switch (args.fw.wcol) {
 					case 3:
-						fw.m[fwyi + x] = p_buffer[start] == p_buffer[start + 1] &&
-								 p_buffer[start] == p_buffer[start + 2];
+						args.fw.m[fwyi + x] = p_buffer[start] == p_buffer[start + 1] &&
+											  p_buffer[start] == p_buffer[start + 2];
 						break;
 					case 5: 
-						fw.m[fwyi + x] = p_buffer[start] == p_buffer[start + 1] &&
-								 p_buffer[start] == p_buffer[start + 2] &&
-								 p_buffer[start] == p_buffer[start + 3] &&
-								 p_buffer[start] == p_buffer[start + 4];
+						args.fw.m[fwyi + x] = p_buffer[start] == p_buffer[start + 1] &&
+								 			  p_buffer[start] == p_buffer[start + 2] &&
+								 			  p_buffer[start] == p_buffer[start + 3] &&
+								 			  p_buffer[start] == p_buffer[start + 4];
 						break;
 					case 7: 
-						fw.m[fwyi + x] = p_buffer[start] == p_buffer[start + 1] &&
-								 p_buffer[start] == p_buffer[start + 2] &&
-								 p_buffer[start] == p_buffer[start + 3] &&
-								 p_buffer[start] == p_buffer[start + 4] &&
-								 p_buffer[start] == p_buffer[start + 5] &&
-								 p_buffer[start] == p_buffer[start + 6];
+						args.fw.m[fwyi + x] = p_buffer[start] == p_buffer[start + 1] &&
+								 			  p_buffer[start] == p_buffer[start + 2] &&
+								 			  p_buffer[start] == p_buffer[start + 3] &&
+								 			  p_buffer[start] == p_buffer[start + 4] &&
+								 			  p_buffer[start] == p_buffer[start + 5] &&
+								 			  p_buffer[start] == p_buffer[start + 6];
 						break;
 					default:
 						throw std::runtime_error("wcol must be one of 3, 5, 6.");
@@ -966,47 +935,48 @@ processBlocksStratQueinnec(
 				
 				//add val to stored indices and update focal window validity	
 				if (accessible && !alreadySampled) {
-					indices.updateFirstXIndexesVector(val, index);
+					args.indices.updateFirstXIndexesVector(val, index);
 
 					if (rand.next()) {
-						indices.updateIndexesVector(val, index);
+						args.indices.updateIndexesVector(val, index);
 					}
 					
-					fw.valid[fwyi + x] = true;
+					args.fw.valid[fwyi + x] = true;
 				}
 
 				//add index to queinnec indices if surrounding focal window is all the same
-				helper::Index fwIndex = {x, index.y - fw.vpad};
-				if (fw.check(fwIndex.x, fwIndex.y)) {
+				helper::Index fwIndex = {x, index.y - args.fw.vpad};
+				if (args.fw.check(fwIndex.x, fwIndex.y)) {
 					bool add = false;
-					int start = newBlockStart + y * width + x - 2 * width * fw.vpad;
-					switch (fw.wrow) {
+					int start = newBlockStart + y * args.width + x - 2 * args.width * args.fw.vpad;
+					switch (args.fw.wrow) {
 						case 3:
-							add = p_buffer[start] == p_buffer[start + width * 1] &&
-							      p_buffer[start] == p_buffer[start + width * 2];
+							add = p_buffer[start] == p_buffer[start + args.width * 1] &&
+							      p_buffer[start] == p_buffer[start + args.width * 2];
 							break;
 						case 5:
-							add = p_buffer[start] == p_buffer[start + width * 1] &&
-							      p_buffer[start] == p_buffer[start + width * 2] &&
-							      p_buffer[start] == p_buffer[start + width * 3] &&
-							      p_buffer[start] == p_buffer[start + width * 4];
+							add = p_buffer[start] == p_buffer[start + args.width * 1] &&
+							      p_buffer[start] == p_buffer[start + args.width * 2] &&
+							      p_buffer[start] == p_buffer[start + args.width * 3] &&
+							      p_buffer[start] == p_buffer[start + args.width * 4];
 							break;
 						case 7:
-							add = p_buffer[start] == p_buffer[start + width * 1] &&
-							      p_buffer[start] == p_buffer[start + width * 2] &&
-							      p_buffer[start] == p_buffer[start + width * 3] &&
-							      p_buffer[start] == p_buffer[start + width * 4] &&
-							      p_buffer[start] == p_buffer[start + width * 5] &&
-							      p_buffer[start] == p_buffer[start + width * 6];
+							add = p_buffer[start] == p_buffer[start + args.width * 1] &&
+							      p_buffer[start] == p_buffer[start + args.width * 2] &&
+							      p_buffer[start] == p_buffer[start + args.width * 3] &&
+							      p_buffer[start] == p_buffer[start + args.width * 4] &&
+							      p_buffer[start] == p_buffer[start + args.width * 5] &&
+							      p_buffer[start] == p_buffer[start + args.width * 6];
 							break;
 					}
 
 					if (add) {
-						//(we know if we've made it here that val is the same for both the fw add and the current index)
-						queinnecIndices.updateFirstXIndexesVector(val, fwIndex);
+						//we know if we've made it here that val is the same for 
+						//both the fw add and the current index
+						args.queinnecIndices.updateFirstXIndexesVector(val, fwIndex);
 
 						if (queinnecRand.next()) {
-							queinnecIndices.updateIndexesVector(val, fwIndex);
+							args.queinnecIndices.updateIndexesVector(val, fwIndex);
 						}
 					}
 				}
@@ -1014,13 +984,14 @@ processBlocksStratQueinnec(
 
 			//the indexes from width - horizontal pad to width cannot be a queinnec index
 			//because they are too close to the edges of the raster	
-			for (int x = width - fw.hpad; x < width; x++) {
-				T val = p_buffer[newBlockStart + y * width + x];
+			for (int x = args.width - args.fw.hpad; x < args.width; x++) {
+				T val = p_buffer[newBlockStart + y * args.width + x];
 				helper::Index index = {x, y + yBlock * yBlockSize};
 
 				bool isNan = val == nanInt;
-				bool accessible = !access.used || p_access[y * width + x] != 1;
-				bool alreadySampled = existing.used && existing.containsIndex(index.x, index.y);
+				bool accessible = !args.access.used || p_access[y * args.width + x] != 1;
+				bool alreadySampled = args.existing.used && 
+									  args.existing.containsIndex(index.x, index.y);
 
 				//check nan
 				if (isNan) {
@@ -1028,49 +999,50 @@ processBlocksStratQueinnec(
 				}
 
 				//update optim allocation variance calculations
-				if (optim.used) {
-					optim.update(y * width + x, val);
+				if (args.optim.used) {
+					args.optim.update(y * args.width + x, val);
 				}
 
 				//update strata counts
-				indices.updateStrataCounts(val);
+				args.indices.updateStrataCounts(val);
 
 				//update existing sampled strata
 				if (alreadySampled) {
-					existingSamples[val].push_back(existing.getPoint(index.x, index.y));
+					args.existingSamples[val].push_back(
+						args.existing.getPoint(index.x, index.y));
 				}
 
 				//add val to stored indices
 				if (accessible && !alreadySampled) {
-					indices.updateFirstXIndexesVector(val, index);
+					args.indices.updateFirstXIndexesVector(val, index);
 
 					if (rand.next()) {
-						indices.updateIndexesVector(val, index);
+						args.indices.updateIndexesVector(val, index);
 					}
 				}
 			}
 
-			fwyi += width;
-			if (fwyi == width * fw.wrow) {
+			fwyi += args.width;
+			if (fwyi == args.width * args.fw.wrow) {
 				fwyi = 0;
 			}
 		}
 	}
 
-	VSIFree(band.p_buffer);
-	if (access.used) {
-		VSIFree(access.band.p_buffer);
+	VSIFree(args.band.p_buffer);
+	if (args.access.used) {
+		VSIFree(args.access.band.p_buffer);
 	}
 
-	if (optim.used) {
-		weights = optim.getAllocationPercentages();
+	if (args.optim.used) {
+		args.weights = args.optim.getAllocationPercentages();
 	}
 	std::vector<int64_t> strataSampleCounts = calculateAllocation(
-		numSamples,
-		allocation,
-		indices.getStrataCounts(),
-		weights,
-		indices.getNumDataPixels()
+		args.numSamples,
+		args.allocation,
+		args.indices.getStrataCounts(),
+		args.weights,
+		args.indices.getNumDataPixels()
 	);
 
 	return strataSampleCounts;	
@@ -1203,7 +1175,11 @@ strat(
 	band.p_mutex = &bandMutex;
 	band.p_band->GetBlockSize(&band.xBlockSize, &band.yBlockSize);
 
-	helper::printTypeWarningsForInt32Conversion(band.type);
+	if (band.type != GDT_Int8 && band.type != GDT_Int16 && band.type != GDT_Int32) {
+		helper::printTypeWarningsForInt32Conversion(band.type);
+		band.type = GDT_Int32;
+		band.size = sizeof(int32_t);
+	}
 	
 	//create output dataset before doing anything which will take a long time in case of failure.
 	GDALDriver *p_driver = GetGDALDriverManager()->GetDriverByName("MEM");
@@ -1297,47 +1273,28 @@ strat(
 
 	std::vector<int64_t> strataSampleCounts; 
 	if (method == "random") {
+		RandomArgs args(numSamples, numStrata, width, height, band, access,
+						existing, indices, existingSamples, multiplier, rng,
+						allocation, optim, weights);
+
 		switch (band.type) {
-			case GDT_Int8:
-				strataSampleCounts = processBlocksStratRandom<int8_t>(numSamples, numStrata, band, access, 
-										      existing, indices, existingSamples,
-							 			      multiplier, rng, allocation, optim,
-										      weights, width, height);
-				break;
-			case GDT_Int16:
-				strataSampleCounts = processBlocksStratRandom<int16_t>(numSamples, numStrata, band, access, 
-										      existing, indices, existingSamples,
-							 			      multiplier, rng, allocation, optim,
-										      weights, width, height);
-				break;
-			default:
-				strataSampleCounts = processBlocksStratRandom<int32_t>(numSamples, numStrata, band, access, 
-										      existing, indices, existingSamples,
-							 			      multiplier, rng, allocation, optim,
-										      weights, width, height);
-				break;
+			case GDT_Int8: strataSampleCounts = stratRandom<int8_t>(args); break;
+			case GDT_Int16: strataSampleCounts = stratRandom<int16_t>(args); break;
+			case GDT_Int32: strataSampleCounts = stratRandom<int32_t>(args); break;
+			default: throw std::runtime_error("band type must be a signed integer type. This is a bug and should be reported.");
 		}
 	}
 	else { //method == queinnec
+		QueinnecArgs args(numSamples, numStrata, width, height, multiplier,
+						  queinnecMultiplier, band, access, existing, indices,
+						  queinnecIndices, fw, existingSamples, rng,
+						  allocation, optim, weights);
+
 		switch (band.type) {
-			case GDT_Int8:
-				strataSampleCounts = processBlocksStratQueinnec<int8_t>(numSamples, numStrata, band, access, existing, 
-											indices, queinnecIndices, fw, existingSamples,
-							   				multiplier, queinnecMultiplier, rng, allocation, 
-											optim, weights, width, height);
-				break;
-			case GDT_Int16:
-				strataSampleCounts = processBlocksStratQueinnec<int16_t>(numSamples, numStrata, band, access, existing, 
-											indices, queinnecIndices, fw, existingSamples,
-							   				multiplier, queinnecMultiplier, rng, allocation, 
-											optim, weights, width, height);
-				break;
-			default:
-				strataSampleCounts = processBlocksStratQueinnec<int32_t>(numSamples, numStrata, band, access, existing, 
-											indices, queinnecIndices, fw, existingSamples,
-							   				multiplier, queinnecMultiplier, rng, allocation, 
-											optim, weights, width, height);
-				break;
+			case GDT_Int8: strataSampleCounts = stratQueinnec<int8_t>(args); break;
+			case GDT_Int16: strataSampleCounts = stratQueinnec<int16_t>(args); break;
+			case GDT_Int32: strataSampleCounts = stratQueinnec<int32_t>(args); break;
+			default: throw std::runtime_error("band type must be a signed integer type. This is a bug and should be reported.");
 		}
 	}
 
@@ -1513,7 +1470,7 @@ strat(
 			}
 		}
 		else { //force == false
-			for (size_t i = 0; i < numStrata; i++) {
+			for (int i = 0; i < numStrata; i++) {
 				std::vector<OGRPoint> samples = existingSamples[i];
 				std::shuffle(samples.begin(), samples.end(), rng);
 				
