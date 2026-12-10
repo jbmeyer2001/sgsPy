@@ -60,7 +60,8 @@ OGRGeometry *getAccessPolygon(vector::GDALVectorWrapper *p_access, std::string l
 		OGRwkbGeometryType type = wkbFlatten(p_geometry->getGeometryType());
 
 		switch (type) {
-			case OGRwkbGeometryType::wkbLineString: {
+			case OGRwkbGeometryType::wkbLineString: 
+			case OGRwkbGeometryType::wkbMultiLineString: {
 				OGRGeometry *p_outer = p_geometry->Buffer(buffOuter);
 				buffOuterPolygons->addGeometry(p_outer);
 				OGRGeometryFactory::destroyGeometry(p_outer);
@@ -72,22 +73,8 @@ OGRGeometry *getAccessPolygon(vector::GDALVectorWrapper *p_access, std::string l
 				}
 				break;
 			}
-			case OGRwkbGeometryType::wkbMultiLineString: {
-				for (const auto& p_lineString : *p_geometry->toMultiLineString()) {
-					OGRGeometry *p_outer = p_geometry->Buffer(buffOuter);
-					buffOuterPolygons->addGeometry(p_outer);
-					OGRGeometryFactory::destroyGeometry(p_outer);
-					if (buffInner != 0) {
-						OGRGeometry *p_inner = p_geometry->Buffer(buffInner);
-						buffInnerPolygons->addGeometry(p_inner);
-						OGRGeometryFactory::destroyGeometry(p_inner);
-					}
-				}
-				break;
-			}
-			default: {
+			default: 
 				throw std::runtime_error("access polygon geometry type must be LineString or MultiLineString");
-			}
 		}
 	}	
 
