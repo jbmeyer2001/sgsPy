@@ -163,8 +163,8 @@ raster::GDALRasterWrapper *breaks(
 		//update metadata of new strat raster
 		size_t maxStrata = val.size() + 1;
 		helper::setStratBandTypeAndSize(maxStrata, &sBands[i].type, &sBands[i].size);
-		sBands[i].type = stratBands[i].type;
-		sBands[i].size = stratBands[i].size;
+		sBands[i].type = sBands[i].type;
+		sBands[i].size = sBands[i].size;
 		sBands[i].name = "strat_" + bandNames[key];
 		sBands[i].xBlockSize = map ? dBands[0].xBlockSize : dBands[i].xBlockSize;
 		sBands[i].yBlockSize = map ? dBands[0].yBlockSize : dBands[i].yBlockSize;
@@ -272,7 +272,7 @@ raster::GDALRasterWrapper *breaks(
 	}
 
 	//stratify the raster using a helper function
-	stratify(dBands, sBands, mBand, height, width, breaks
+	stratify(dBands, sBands, mBand, height, width, bandBreaks,
 			 multipliers, fullyAllocated, map, threads);
 
 	//clean up bands which are not owned by an instance of GDALRasterWrapper

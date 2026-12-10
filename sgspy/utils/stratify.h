@@ -49,7 +49,7 @@ fillBreaksTypeSafe(GDALDataType type,
 				   std::vector<D>& dBreaks)
 {
 	for (size_t b = 0; b < dblBreaks.size(); b++) {
-		dBreaks[b] = getTypeSafeDoubleConversion<D>(type, dblBreaks[b]);
+		dBreaks[b] = typeSafeDoubleConversion<D>(type, dblBreaks[b]);
 	}
 }
 
@@ -71,25 +71,25 @@ struct MapArgs {
 	int yValid;
 	int xValid;
 	
-	MapArgs(helper::rasterBandMetaData& dBand,
-		helper::rasterBandMetaData& sBand,
-		helper::rasterBandMetaData& mBand,
+	MapArgs(helper::RasterBandMetaData& dBand,
+		helper::RasterBandMetaData& sBand,
+		helper::RasterBandMetaData& mBand,
 		void *p_data, void *p_strat, void *p_map,
 		int width, std::vector<double>& breaks,
-		size_t multiplier, int yValid, int xValid) :
+		size_t multiplier, int yValid, int xValid) : 
 		dBand(dBand), sBand(sBand), mBand(mBand),
-	    p_data(p_data), p_strat(p_strat), p_map(p_map),
+	    	p_data(p_data), p_strat(p_strat), p_map(p_map),
 		width(width), breaks(breaks), multiplier(multiplier),
-	    yValid(yValid), xValid(xValid) {}
+	    	yValid(yValid), xValid(xValid) {}
 };
 
-template <D, S, M>
+template <typename D, typename S, typename M>
 void
 process(MapArgs& args)
 {
 	S sNan = -1;
 	M mNan = -1;
-	D dNan = typeSafeDoubleConversion(args.dBand.type, args.dBand.nan);
+	D dNan = typeSafeDoubleConversion<D>(args.dBand.type, args.dBand.nan);
 	std::vector<D> breaks(args.breaks.size());
 	fillBreaksTypeSafe(args.dBand.type, args.breaks, breaks);
 
@@ -117,8 +117,8 @@ process(MapArgs& args)
 						   ((p_map[i] != mNan) * (p_map[i] + p_strat[i] * args.multiplier));
 			}
 			else {
-				args.p_strat[i] = sNan;
-				args.p_map[i] = mNan;
+				p_strat[i] = sNan;
+				p_map[i] = mNan;
 			}	
 			i++;	
 		}
@@ -239,65 +239,155 @@ process(MapArgs& args) {
  * This struct streamlines the argument passing syntax
  * to process().
  */
-struct Args {
+template <typename D, typename S>
+struct BlockArgs {
 	int yValid;
 	int xValid;
 	int width;
-	void *p_data;
-	void *p_strat;
-	std::vector<double>& breaks;
-	helper::RasterBandMetaData& dBand;
+	D *p_data;
+	S *p_strat;
+	D dNan;
+	S sNan;
+	std::vector<D>& breaks;
+	
 
-	Args(int yValid, int xValid, int width,
-		 void *p_data, void *p_strat,
-		 std::vector<double>& breaks,
-		 helper::RasterBandMetaData& dBand,
-		 helper::RasterBandMetaData& sBand) :
-	     yValid(yValid), xValid(xValid), width(width),
-		 p_data(p_data), p_strat(p_strat), 
-		 breaks(breaks), dBand(dBand), sBand(sBand) {}
+	BlockArgs(int yValid, int xValid, int width,
+		 D *p_data, S *p_strat, D dNan, S sNan, 
+		 std::vector<D>& breaks) :
+		 yValid(yValid), xValid(xValid), width(width),
+		 p_data(p_data), p_strat(p_strat),
+		 dNan(dNan), sNan(sNan), breaks(breaks) {}
 };
 
-template <D, S>
-void
-process(Args& args)
+template <typename D, typename S>
+inline void
+processBlock(BlockArgs<D, S>& args)
 {
-	S sNan = -1;
-	D dNan = typeSafeDoubleConversion(args.dBand.type, args.dBand.nan); 
-	std::vector<D> breaks(args.breaks.size());
-	fillBreaksTypeSafe(args.dBand.type, args.breaks, breaks);
-
-	D *p_data = reinterpret_cast<D *>(args.p_data);
-	S *p_strat = reinterpret_cast<S *>(args.p_strat);
-
+	
 	for (int y = 0; y < args.yValid; y++) {
 		size_t i = static_cast<size_t>(y) * 
 				   static_cast<size_t>(args.width);
 
 		for (int x = 0; x < args.xValid; x++) {
-			D val = p_data[i];
-			bool isNan = std::isnan(val) || val == dNan;
+			D val = args.p_data[i];
+			bool isNan = std::isnan(val) || val == args.dNan;
 
 			if (!isNan) {
-				auto it = std::lower_bound(breaks.begin(),
-					breaks.end(),
+				auto it = std::lower_bound(args.breaks.begin(),
+					args.breaks.end(),
 					val);
-				size_t strat = (it == breaks.end()) ?
-					breaks.size() :
-					std::distance(breaks.begin(), it);
-				p_strat[i] = static_cast<S>(strat);
+				size_t strat = (it == args.breaks.end()) ?
+					args.breaks.size() :
+					std::distance(args.breaks.begin(), it);
+				args.p_strat[i] = static_cast<S>(strat);
 			}
 			else {
-				p_strat[i] = sNan;
+				args.p_strat[i] = args.sNan;
 			}
 			i++;
 		}
 	}
 }
 
+/**
+ * @ingroup stratify
+ * This struct streamlines the argument passing syntax
+ * to process().
+ */
+struct Args {
+	helper::RasterBandMetaData& dBand;
+	helper::RasterBandMetaData& sBand;
+	std::vector<double>& breaks;
+	bool allDataInMemory;
+	int width;
+	int yBlockStart;
+	int yBlockEnd;
+	int yBlockSize;
+	int xBlocks;
+	int xBlockSize;
+
+	Args(helper::RasterBandMetaData& dBand,
+		 helper::RasterBandMetaData& sBand,
+		 std::vector<double>& breaks, bool allDataInMemory,
+		 int width, int yBlockStart, int yBlockEnd,
+		 int yBlockSize, int xBlocks, int xBlockSize) :
+		 dBand(dBand), sBand(sBand), breaks(breaks),
+		 allDataInMemory(allDataInMemory), width(width),
+		 yBlockStart(yBlockStart), yBlockEnd(yBlockEnd),
+		 yBlockSize(yBlockSize), xBlocks(xBlocks),
+		 xBlockSize(xBlockSize)	{}
+};
+
+template <typename D, typename S>
+void
+process(Args& args)
+{
+	S sNan = -1;
+	D dNan = typeSafeDoubleConversion<D>(args.dBand.type, args.dBand.nan); 
+	std::vector<D> breaks(args.breaks.size());
+	fillBreaksTypeSafe(args.dBand.type, args.breaks, breaks);
+
+	BlockArgs<D, S> bArgs(-1, -1, -1, nullptr, nullptr, dNan, sNan, breaks);	 
+	if (args.allDataInMemory) {
+		//if all data in memory, process the entire chunk in one go
+		bArgs.yValid = (args.yBlockEnd - args.yBlockStart) * args.yBlockSize;
+		bArgs.xValid = args.width;
+
+		size_t starti = static_cast<size_t>(args.yBlockStart) *
+						static_cast<size_t>(args.yBlockSize) *
+						static_cast<size_t>(args.width);
+
+		bArgs.p_data = reinterpret_cast<D *>(
+			reinterpret_cast<size_t>(args.dBand.p_buffer) + 
+			(starti * args.dBand.size));
+		bArgs.p_strat = reinterpret_cast<S *>(
+			reinterpret_cast<size_t>(args.sBand.p_buffer)
+		       	+ (starti * args.sBand.size));
+		bArgs.width = args.width;
+
+		//process the whole chunk as a single block
+		processBlock<D, S>(bArgs);
+	}
+	else {
+		//if all data doesn't fit will into memory, process the
+		//chunk as blocks
+		bArgs.p_data = reinterpret_cast<D *>(
+			VSIMalloc3(args.xBlockSize, args.yBlockSize, args.dBand.size));
+		bArgs.p_strat = reinterpret_cast<S *>(
+			VSIMalloc3(args.xBlockSize, args.yBlockSize, args.sBand.size));
+		bArgs.width = args.xBlockSize;
+
+		for(int yBlock = args.yBlockStart; yBlock < args.yBlockEnd; yBlock++) {
+			for (int xBlock = 0; xBlock < args.xBlocks; xBlock++) {
+				//get xValid an yValid
+				args.dBand.p_mutex->lock();
+				args.dBand.p_band->GetActualBlockSize(xBlock, yBlock, 
+											  		  &bArgs.xValid, &bArgs.yValid);
+				args.dBand.p_mutex->unlock();
+
+				//read data into p_data
+				helper::rasterBandIO(args.dBand, bArgs.p_data, args.xBlockSize, 
+									 args.yBlockSize, xBlock, yBlock, 
+									 bArgs.xValid, bArgs.yValid, true);
+						
+				//process the block
+				processBlock<D, S>(bArgs);
+
+				//write data from p_strat	
+				helper::rasterBandIO(args.sBand, bArgs.p_strat, args.xBlockSize, 
+									 args.yBlockSize, xBlock, yBlock, 
+									 bArgs.xValid, bArgs.yValid, false);
+			}	
+		}
+
+		VSIFree(bArgs.p_data);
+		VSIFree(bArgs.p_data);	
+	}
+}
+
 inline void
 process(Args& args) {
-	switch (dBand[b].type | (sBand[b].type << 16)) {
+	switch (args.dBand.type | (args.sBand.type << 16)) {
 	//all possible data band int8 options
 	case (G_I8 | (G_I8 << 16)): process<int8_t, int8_t>(args); break;
 	case (G_I8 | (G_I16 << 16)): process<int8_t, int16_t>(args); break;
@@ -346,7 +436,7 @@ stratify(std::vector<helper::RasterBandMetaData>& dBands,
 		 int width,
 		 std::vector<std::vector<double>>& breaks,
 		 std::vector<size_t>& multipliers,
-		 bool fullyAllocated,
+		 bool allDataInMemory,
 		 bool map,
 		 int threads)
 {
@@ -355,20 +445,20 @@ stratify(std::vector<helper::RasterBandMetaData>& dBands,
 	
 	if (map) {
 		int xBlockSize = dBands[0].xBlockSize;
-		int yBlockSize = dBand[0].yBlockSize;
-				
+		int yBlockSize = dBands[0].yBlockSize;
+			
 		int xBlocks = (width + xBlockSize - 1) / xBlockSize;
 		int yBlocks = (height + yBlockSize - 1) / yBlockSize;			
 
 		int chunkSize = yBlocks / threads;
 		chunkSize = chunkSize == 0 ? yBlocks : chunkSize;
 
-		for (int yBlockStart = 0; yBlockStart < yBlocks; yBlockStart += ChunkSize) {
+		for (int yBlockStart = 0; yBlockStart < yBlocks; yBlockStart += chunkSize) {
 			int yBlockEnd = std::min(yBlocks, yBlockStart + chunkSize);
 
 			boost::asio::post(pool, [&dBands, &sBands, &mBand, allDataInMemory,
 									 &breaks, width, yBlockStart, yBlockEnd,
-									 yBlockSize, xBlocks, xBlockSize] {
+									 yBlockSize, xBlocks, xBlockSize, multipliers] {
 	
 			if (allDataInMemory) {
 				//if all data in memory, process the chunk in blocks without
@@ -382,8 +472,7 @@ stratify(std::vector<helper::RasterBandMetaData>& dBands,
 
 				//get the number of pixels in the GDAL block for this data type
 				//we have to read it in strips though, because the data is NOT
-				//stored as square blocks in memory.	
-
+				//stored as square blocks in memory.
 
 				size_t starti = static_cast<size_t>(yBlockStart) *
 								static_cast<size_t>(yBlockSize) *
@@ -396,16 +485,27 @@ stratify(std::vector<helper::RasterBandMetaData>& dBands,
 				size_t blockSize = static_cast<size_t>(xBlockSize * yBlockSize);
 
 				for (size_t i = starti; i < endi; i += blockSize) {
-					yValid = 1;
-					xValid = static_cast<int>(std::min(blockSize, endi - i));
-				
-					for (size_t b = 0 b < dataBands.size(); b++) {
+					int yValid = 1;
+					int xValid = static_cast<int>(std::min(blockSize, endi - i));
+			
+					for (size_t b = 0; b < dBands.size(); b++) {
+						//shift band buffer beginnings to the start pixel of 
+						//the current 'block', accounting for the different 
+						//sizes of each data type.	
+						void *dBufferStart = reinterpret_cast<void *>(
+							reinterpret_cast<size_t>(dBands[b].p_buffer) + 
+							(i * dBands[b].size));
+						void *sBufferStart = reinterpret_cast<void *>(
+							reinterpret_cast<size_t>(sBands[b].p_buffer) + 
+							(i * sBands[b].size));
+						void *mBufferStart = reinterpret_cast<void *>(
+							reinterpret_cast<size_t>(mBand.p_buffer) + 
+							(i * mBand.size));
+
 						MapArgs args(dBands[b], sBands[b], mBand,
-									 dBands[b].p_buffer + (i * dBands[b].size),
-									 sBands[b].p_buffer + (i * sBands[b].size),
-									 mBand.p_buffer + (i * mBand.size),
-									 width, breaks, multipliers[b],
-									 yValid, xValid);
+									 dBufferStart, sBufferStart,
+									 mBufferStart, width, breaks[b], 
+									 multipliers[b], yValid, xValid);
 
 						process(args);
 					}
@@ -428,18 +528,18 @@ stratify(std::vector<helper::RasterBandMetaData>& dBands,
 						
 						//get xValid and yValid
 						dBands[0].p_mutex->lock();
-						dBands[0].GetActualBlockSize(xBlock, yBlock, xValid, yValid);
-						dBands[0].p_mubex->lock();
+						dBands[0].p_band->GetActualBlockSize(xBlock, yBlock, &xValid, &yValid);
+						dBands[0].p_mutex->lock();
 					
 						//set p_map to all zeros	
 						std::memset(p_map, 0, xBlockSize * yBlockSize * mBand.size);
 						
-						for (size_t b = 0; b < dataBands.size(); b++) {
+						for (size_t b = 0; b < dBands.size(); b++) {
 							//initialize args with current band
 							MapArgs args(dBands[b], sBands[b], mBand,
 										 dBuffers[b], sBuffers[b], p_map,
-										 width, breaks, multipliers[b],
-										 xValid, yValid);
+										 width, breaks[b], multipliers[b],
+										 yValid, yValid);
 							
 							//read data into p_data
 							helper::rasterBandIO(dBands[b], args.p_data, xBlockSize,
@@ -486,61 +586,12 @@ stratify(std::vector<helper::RasterBandMetaData>& dBands,
 			for (int yBlockStart = 0; yBlockStart < yBlocks; yBlockStart += chunkSize) {
 				int yBlockEnd = std::min(yBlocks, yBlockStart + chunkSize);
 
-				boost::asio::post(pool, [&dBands, &sBands, allDataInMemory, &breaks,
-										 width, yBlockStart, yBlockEnd, yBlockSize,
-										 xBlocks, xBlockSize, b] {
-			
-				Args args(-1, -1, -1, nullptr, nullptr, breaks, dBands[b], sBands[b]);	 
-				if (allDataInMemory) {
-					//if all data in memory, process the entire chunk in one go
-					args.yValid = (yBlockEnd - yBlockStart) * yBlockSize;
-					args.xValid = width;
+				Args args(dBands[b], sBands[b], breaks[b], allDataInMemory,
+						  width, yBlockStart, yBlockEnd, yBlockSize,
+						  xBlocks, xBlockSize);
 
-					size_t starti = static_cast<size_t>(yBlockStart) *
-									static_cast<size_t>(yBlockSize) *
-									static_cast<size_t>(width);
-
-					args.p_data = dBands[b].p_buffer + (starti * dBands[b].size);
-					args.p_strat = sBands[b].p_buffer + (starti * sBands[b].size);	
-					args.width = width;
-
-					//process the whole chunk
-					process(args);
-				}
-				else {
-					//if all data doesn't fit will into memory, process the
-					//chunk as blocks
-					args.p_data = VSIMalloc3(xBlockSize, yBlockSize, dBands[b].size);
-					args.p_strat = VSIMalloc3(xBlockSize, yBlockSize, sBands[b].size);
-					args.width = xBlockSize;
-
-					for(int yBlock = yBlockStart; yBlock < yBlockEnd; yBlock++) {
-						for (int xBlock = 0; xBlock < xBlocks; xBlock++) {
-							//get xValid an yValid
-							dBands[b].p_mutex->lock();
-							dBands[b].GetActualBlockSize(xBlock, yBlock, 
-														 &args.xValid, &args.yValid);
-							dBands[b].p_mutex->unlock();
-
-							//read data into p_data
-							helper::rasterBandIO(dBands[b], args.p_data, xBlockSize, 
-												 yBlockSize, xBlock, yBlock, 
-												 xValid, yValid, true);
-						
-							//process the block
-							process(args);
-
-							//write data from p_strat	
-							helper::rasterBandIO(sBands[b], args.p_strat, xBlockSize, 
-												 yBlockSize, xBlock, yBlock, 
-												 xValid, yValid, false);
-						}	
-					}
-
-					VSIFree(args.p_data);
-					VSIFree(args.p_data);	
-				}
-				}); //boost::asio::post
+				//generate thread to process the chunk
+				boost::asio::post(pool, std::bind<void(Args&)>(process, args));
 			}
 		}
 	}
